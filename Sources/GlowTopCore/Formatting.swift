@@ -78,6 +78,24 @@ public enum Format {
         String(format: "%.1f W", watts)
     }
 
+    /// The mark §5.6.3 puts before a power figure that is an estimate: `~19.7 W`.
+    public static let estimateMark = "~"
+
+    /// `power(watts:)`, with `estimateMark` in front when the figure is an estimate.
+    public static func power(watts: Double, estimated: Bool) -> String {
+        estimated ? estimateMark + power(watts: watts) : power(watts: watts)
+    }
+
+    /// Neural Engine idle power can be a few milliwatts. Do not round a positive reading
+    /// to zero or present a unitless percentage of an invented maximum.
+    public static func neuralPower(watts: Double) -> String {
+        guard watts.isFinite, watts >= 0 else { return unknown }
+        if watts == 0 { return "0 W" }
+        if watts < 0.0001 { return "<0.1 mW" }
+        if watts < 1 { return String(format: "%.1f mW", watts * 1_000) }
+        return String(format: "%.2f W", watts)
+    }
+
     /// 0 decimals in MHz below 1000, 2 decimals in GHz at or above (§4.9).
     public static func frequency(megahertz: Double) -> String {
         if megahertz < 1000 { return "\(Int(megahertz.rounded())) MHz" }
@@ -122,6 +140,26 @@ public enum Format {
         }
         grouped.append(String(remaining))
         return sign + grouped.reversed().joined(separator: "\u{2009}")
+    }
+
+    /// A link's negotiated speed. Base 1000, as link speeds are quoted: `10 Gb/s`,
+    /// `866 Mb/s`. A trailing `.0` is dropped, so 2.5 Gb Ethernet reads `2.5 Gb/s`.
+    public static func linkSpeed(bitsPerSecond: UInt64) -> String {
+        let value = Double(bitsPerSecond)
+        if value >= 1_000_000_000 { return "\(trimmed(value / 1_000_000_000, decimals: 1)) Gb/s" }
+        if value >= 1_000_000 { return "\(trimmed(value / 1_000_000, decimals: 1)) Mb/s" }
+        if value >= 1_000 { return "\(trimmed(value / 1_000, decimals: 1)) kb/s" }
+        return "\(bitsPerSecond) b/s"
+    }
+
+    /// A fan's speed, whole revolutions per minute: `1320 rpm`.
+    public static func fanSpeed(rpm: Double) -> String {
+        "\(count(Int(max(0, rpm).rounded()))) rpm"
+    }
+
+    /// `core` for one and `cores` for any other count: `1 super core`, `12 performance cores`.
+    public static func coreNoun(_ count: Int) -> String {
+        count == 1 ? "core" : "cores"
     }
 
     // MARK: - Shared

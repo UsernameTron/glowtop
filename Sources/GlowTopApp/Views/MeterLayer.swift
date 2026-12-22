@@ -82,6 +82,13 @@ final class MeterLayer {
     private var currentState: CardState = .warming
 
     private static var textureCache: [TextureKey: CGImage] = [:]
+    /// §6.5: the most textures the cache holds. A strip mark is a new texture at each new
+    /// width, so a window dragged across a large display would otherwise add two for every
+    /// step and keep them for as long as the app runs. Every layer holds its own image, so
+    /// emptying the cache changes nothing on screen: it costs one redraw of whatever is
+    /// asked for next.
+    static let textureCacheLimit = 96
+    static var textureCacheCount: Int { textureCache.count }
 
     private var glowRadius: CGFloat { theme.glowRadius }
     private var paddedSize: CGSize {
@@ -297,7 +304,10 @@ final class MeterLayer {
         if !key.lit { context.fillPath() }
 
         let image = context.makeImage()
-        if let image { textureCache[key] = image }
+        if let image {
+            if textureCache.count >= textureCacheLimit { textureCache.removeAll(keepingCapacity: true) }
+            textureCache[key] = image
+        }
         return image
     }
 

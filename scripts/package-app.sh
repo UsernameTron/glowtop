@@ -11,6 +11,10 @@
 # exactly as it has since phase-05, ad-hoc.
 #
 #   scripts/package-app.sh [--no-install] [--notarize]
+#
+# GLOWTOP_SDK, when set, names an installed SDK to build with, as scripts/test-local.sh and
+# the measurement scripts already allow: the macOS 27 SDK that comes with the Command Line
+# Tools alone cannot load SwiftUIMacros. Unset, the build is exactly what it was.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 
@@ -31,8 +35,17 @@ IDENTIFIER=com.glowtop.GlowTop
 IDENTITY="${GLOWTOP_SIGN_IDENTITY:--}"
 NOTARY_PROFILE="${GLOWTOP_NOTARY_PROFILE:-glowtop-notary}"
 
+SDK_ARGS=()
+SWIFTC_SDK_ARGS=()
+if [ -n "${GLOWTOP_SDK:-}" ]; then
+    [ -d "$GLOWTOP_SDK" ] || { echo "package-app: GLOWTOP_SDK is not a folder: $GLOWTOP_SDK" >&2; exit 1; }
+    SDK_ARGS=(--sdk "$GLOWTOP_SDK")
+    SWIFTC_SDK_ARGS=(-sdk "$GLOWTOP_SDK")
+    echo "package-app: building with GLOWTOP_SDK=$GLOWTOP_SDK"
+fi
+
 echo "package-app: swift build -c release"
-swift build -c release || { echo "package-app: release build failed" >&2; exit 1; }
+swift build -c release ${SDK_ARGS[@]+"${SDK_ARGS[@]}"} || { echo "package-app: release build failed" >&2; exit 1; }
 BIN=.build/release/GlowTopApp
 [ -x "$BIN" ] || { echo "package-app: $BIN not produced" >&2; exit 1; }
 
@@ -41,7 +54,7 @@ if [ ! -f "$ICNS" ] || [ scripts/make-icon.swift -nt "$ICNS" ]; then
     echo "package-app: generating icon"
     mkdir -p "$BUILD_DIR"
     ICON_BIN="$BUILD_DIR/glowtop-icon"
-    swiftc -O -o "$ICON_BIN" scripts/make-icon.swift || { echo "package-app: icon script failed to compile" >&2; exit 1; }
+    swiftc -O ${SWIFTC_SDK_ARGS[@]+"${SWIFTC_SDK_ARGS[@]}"} -o "$ICON_BIN" scripts/make-icon.swift || { echo "package-app: icon script failed to compile" >&2; exit 1; }
     "$ICON_BIN" || { echo "package-app: icon generation failed" >&2; exit 1; }
 fi
 [ -f "$ICNS" ] || { echo "package-app: $ICNS still missing after generation" >&2; exit 1; }

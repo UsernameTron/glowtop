@@ -34,6 +34,31 @@ public struct CPUSample: Sendable, Codable, Equatable {
 
 /// SPEC.md §5.2.3. Every field here is defined from named `vm_statistics64` fields; none
 /// of it reproduces Activity Monitor's "Memory Used", which is undocumented.
+/// SPEC.md §5.2.5. How hard the system is paging and swapping, in bytes per second over
+/// about one second. Supporting quantities only: pressure stays the health signal (§4.11).
+public struct MemoryActivity: Sendable, Codable, Equatable {
+    /// Pages read back from files and the page cache.
+    public let pageInBytesPerSecond: Double
+    public let pageOutBytesPerSecond: Double
+    /// Pages brought back from the swap file, and pages written out to it.
+    public let swapInBytesPerSecond: Double
+    public let swapOutBytesPerSecond: Double
+
+    public init(pageInBytesPerSecond: Double, pageOutBytesPerSecond: Double,
+                swapInBytesPerSecond: Double, swapOutBytesPerSecond: Double) {
+        self.pageInBytesPerSecond = pageInBytesPerSecond
+        self.pageOutBytesPerSecond = pageOutBytesPerSecond
+        self.swapInBytesPerSecond = swapInBytesPerSecond
+        self.swapOutBytesPerSecond = swapOutBytesPerSecond
+    }
+
+    public var swapBytesPerSecond: Double { swapInBytesPerSecond + swapOutBytesPerSecond }
+    /// Below this the swap file is treated as quiet: a few stray pages a second are not
+    /// activity anyone would act on.
+    public static let quietBytesPerSecond = 64.0 * 1024
+    public var isSwapping: Bool { swapBytesPerSecond >= Self.quietBytesPerSecond }
+}
+
 public struct MemorySample: Sendable, Codable, Equatable {
     /// (active + wired + compressor) x pageSize
     public let resident: UInt64
@@ -47,7 +72,8 @@ public struct MemorySample: Sendable, Codable, Equatable {
     public let active: UInt64
     public let wired: UInt64
     public let compressed: UInt64
-    public let swapUsed: UInt64
+    /// `nil` when `vm.swapusage` cannot be read; a real zero remains distinguishable.
+    public let swapUsed: UInt64?
     public let pageSize: UInt64
 
     /// §4.5's timeline stacks four series — Wired, Active, Compressed, **Cached/inactive** —
@@ -61,18 +87,29 @@ public struct MemorySample: Sendable, Codable, Equatable {
     /// `external_page_count` × pageSize — §5.2.2's "file-backed, the cached figure". Named in
     /// §5.2.2's list of eight fields but not read until phase-02.
     public let cached: UInt64
-    /// `kern.memorystatus_vm_pressure_level` -- 1 normal, 2 warning, 4 critical: the kernel's
-    /// own memory-pressure verdict (**public** sysctl). Read for §4.10's Simple-mode verdict
-    /// only; no reading in §4.5 derives from it. `nil` when the sysctl is unreadable.
+    /// OS-reported dispatch pressure flags: 1 normal, 2 warning, 4 critical (SPEC §4.11).
+    /// This kernel sysctl is not a stable documented SDK contract. Unknown remains unknown.
     public let pressureLevel: Int?
+    public let pressureUnavailableReason: String?
+    /// §5.2.5. `nil` until a second reading about a second after the first, and after any
+    /// gap too long to be one interval.
+    public let activity: MemoryActivity?
+    /// §5.2.5: what the compressor holds, measured before compression, over the memory it
+    /// occupies now. `nil` when nothing is compressed or the two counts do not make sense
+    /// together.
+    public let compressorRatio: Double?
 
     public init(
         resident: UInt64, reclaimable: UInt64, free: UInt64, total: UInt64,
-        active: UInt64, wired: UInt64, compressed: UInt64, swapUsed: UInt64, pageSize: UInt64,
+        active: UInt64, wired: UInt64, compressed: UInt64, swapUsed: UInt64?, pageSize: UInt64,
         inactive: UInt64, purgeable: UInt64, speculative: UInt64, cached: UInt64,
-        pressureLevel: Int? = nil
+        pressureLevel: Int? = nil, pressureUnavailableReason: String? = nil,
+        activity: MemoryActivity? = nil, compressorRatio: Double? = nil
     ) {
         self.pressureLevel = pressureLevel
+        self.pressureUnavailableReason = pressureUnavailableReason
+        self.activity = activity
+        self.compressorRatio = compressorRatio
         self.resident = resident
         self.reclaimable = reclaimable
         self.free = free
@@ -88,11 +125,6 @@ public struct MemorySample: Sendable, Codable, Equatable {
         self.cached = cached
     }
 
-    /// SPEC.md §5.2.3: pressure is GlowTop's own quantity, not a reproduction of the
-    /// macOS pressure indicator.
-    public var pressure: Double {
-        total > 0 ? Double(wired + compressed) / Double(total) : 0
-    }
 }
 
 /// SPEC.md §5.4. Rates are summed across non-loopback interfaces; the `primary` fields name
@@ -218,13 +250,24 @@ public struct ProcessRow: Sendable, Codable, Equatable {
     public let energyImpact: Double?
     public let parentPID: Int32?
     public let startedAt: Date?
+    /// §5.5.6: `ri_phys_footprint`, the figure Activity Monitor's Memory column is built
+    /// on. Unlike resident size it counts a process's compressed and swapped memory, so a
+    /// large model that has been pushed out of RAM still shows its real size. `nil` for a
+    /// process that refuses inspection, and until the first refresh.
+    public let footprintBytes: UInt64?
+
+    /// The memory figure to rank and show a process by: its footprint when that was
+    /// readable, its resident size otherwise.
+    public var memoryBytes: UInt64 { footprintBytes ?? residentBytes }
 
     public init(
         pid: Int32, name: String, cpuPercent: Double?,
         residentBytes: UInt64, threadCount: Int, gpuPercent: Double? = nil,
         uid: uid_t? = nil, user: String? = nil, path: String? = nil,
-        energyImpact: Double? = nil, parentPID: Int32? = nil, startedAt: Date? = nil
+        energyImpact: Double? = nil, parentPID: Int32? = nil, startedAt: Date? = nil,
+        footprintBytes: UInt64? = nil
     ) {
+        self.footprintBytes = footprintBytes
         self.pid = pid
         self.name = name
         self.cpuPercent = cpuPercent
@@ -295,17 +338,24 @@ public struct EnergySample: Sendable, Codable, Equatable {
     /// comparable (phase-11 D-07). Nothing on the Summary pane reads this.
     public let dramWatts: Double?
     public let contributingChannels: [String]
-    /// §5.6.4's NPU tile. `nil` when neither ANE path produced a number.
-    public let aneUtilization: Double?
-    /// `"residency"` (path 1, a residency channel — not present on this Mac) or `"power/8W"`
-    /// (path 2, the provisional ceiling). Named on every sample, per §5.6.2's rule that a
-    /// fallback firing must be visible rather than inferred.
+    /// Provenance, not utilization: the exact energy channel used for the Neural Engine.
     public let aneSource: String
+    public let aneUnavailableReason: String?
+    public let aneRawEnergyDelta: Int64?
+    public let aneEnergyUnit: String?
+    /// Actual elapsed time between the two energy-counter samples.
+    public let sampleIntervalSeconds: Double?
+    /// SPEC.md §5.6.3. Set only when `cpuWatts` is an estimate from the power-management
+    /// histograms, because the energy counter did not move: the histograms it came from,
+    /// as `PMP0 Energy: PACC, PACC SRAM`. `nil` whenever `cpuWatts` is the counter's own.
+    public let cpuEstimateSource: String?
 
     public init(
         watts: Double, cpuWatts: Double?, gpuWatts: Double?, aneWatts: Double?,
-        contributingChannels: [String], aneUtilization: Double?, aneSource: String,
-        dramWatts: Double? = nil
+        contributingChannels: [String], aneSource: String = "IOReport Energy Model / ANE",
+        dramWatts: Double? = nil, aneUnavailableReason: String? = nil,
+        aneRawEnergyDelta: Int64? = nil, aneEnergyUnit: String? = nil,
+        sampleIntervalSeconds: Double? = nil, cpuEstimateSource: String? = nil
     ) {
         self.watts = watts
         self.cpuWatts = cpuWatts
@@ -313,14 +363,29 @@ public struct EnergySample: Sendable, Codable, Equatable {
         self.aneWatts = aneWatts
         self.dramWatts = dramWatts
         self.contributingChannels = contributingChannels
-        self.aneUtilization = aneUtilization
         self.aneSource = aneSource
+        self.aneUnavailableReason = aneUnavailableReason ?? (aneWatts == nil ? "ANE channel unavailable" : nil)
+        self.aneRawEnergyDelta = aneRawEnergyDelta
+        self.aneEnergyUnit = aneEnergyUnit
+        self.sampleIntervalSeconds = sampleIntervalSeconds
+        self.cpuEstimateSource = cpuEstimateSource
+    }
+
+    /// ANE availability is independent of whether CPU/GPU energy channels succeeded.
+    public func aneState(parent: MetricState) -> MetricState {
+        guard parent == .live else { return parent }
+        if let reason = aneUnavailableReason { return .unavailable(reason: reason) }
+        guard let aneWatts, aneWatts.isFinite, aneWatts >= 0 else {
+            return .unavailable(reason: "invalid ANE power reading")
+        }
+        return .live
     }
 }
 
-/// SPEC.md §5.8.1, §5.8.2. `sensors` is every sensor that passed the 0-120 °C filter, sorted
-/// hottest first; `rejected` is every matched sensor the filter dropped, with its raw value,
-/// so a garbage sensor is visible in the probe rather than silently removed.
+/// SPEC.md §5.8.1, §5.8.2. `sensors` is every sensor that passed the 0-120 °C filter and is
+/// not a calibration reference, sorted hottest first; `rejected` is every matched sensor the
+/// filter dropped, with its raw value, so a garbage sensor or a calibration reference is
+/// visible in the probe rather than silently removed.
 public struct ThermalSample: Sendable, Codable, Equatable {
     public struct Sensor: Sendable, Codable, Equatable {
         /// The raw sensor name, never truncated here -- §5.8.2 truncates to 12 characters

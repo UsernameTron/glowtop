@@ -23,6 +23,7 @@ final class ProcessInspectorSheet {
             Row(label: "CPU time", value: model.cpuTimeText),
             Row(label: "Disk I/O", value: model.diskText),
             Row(label: "Architecture", value: model.architectureText),
+            Row(label: EnergyScore.title, value: model.energyText),
         ]
 
         let stack = NSStackView()
@@ -51,6 +52,12 @@ final class ProcessInspectorSheet {
             line.addArrangedSubview(value)
             stack.addArrangedSubview(line)
         }
+
+        let energyExplanation = NSTextField(wrappingLabelWithString: model.energyExplanation)
+        energyExplanation.font = .systemFont(ofSize: 11)
+        energyExplanation.isSelectable = true
+        energyExplanation.preferredMaxLayoutWidth = 470
+        stack.addArrangedSubview(energyExplanation)
 
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 0))
         container.addSubview(stack)

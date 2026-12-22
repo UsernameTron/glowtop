@@ -44,12 +44,21 @@ final class SummaryPaneController: NSViewController, PaneController {
     func paneDidBecomeVisible() { isVisible = true }
     func paneDidResignVisible() { isVisible = false }
 
-    /// Only Summary has a fixed-height pane (§8.1's table and §9.1's list scroll themselves),
-    /// so the `ScrollView` wrapper phase-03 put in `ShellView` lives here and nowhere else.
+    /// §4.1's fixed-height Summary document stays top-pinned inside its own scroll view.
     override func loadView() {
         let paneView = SummaryPaneView(frame: .zero)
         self.paneView = paneView
+        paneView.onShowMemoryProcesses = { [weak state] in
+            guard let state else { return }
+            Self.requestMemoryProcesses(in: state)
+        }
         view = Self.makeScrollView(hosting: paneView)
+    }
+
+    private static func requestMemoryProcesses(in state: AppState) {
+        state.pendingProcessSortKey = .memory
+        state.pendingProcessPID = nil
+        state.selectedPane = .processes
     }
 
     /// The scroll view `loadView()` installs, as a factory so gate 12 can lay it out at a
@@ -71,11 +80,22 @@ final class SummaryPaneController: NSViewController, PaneController {
         paneView.translatesAutoresizingMaskIntoConstraints = false
 
         scrollView.documentView = paneView
+        // The minimum is a floor, not the height. A viewport taller than the document gives
+        // the pane the difference, and §4.1's wide profile spends it on the tile rows.
+        // Pinned to its minimum, as the document was through 1.2, the pane never saw any
+        // spare height in the running app. These are the Performance pane's three
+        // constraints: the floor, at least the viewport, and a weak pull to exactly it.
+        let minimum = paneView.heightAnchor.constraint(
+            greaterThanOrEqualToConstant: paneView.minimumDocumentHeight(forWidth: 1172))
+        paneView.documentHeightConstraint = minimum
+        let fill = paneView.heightAnchor.constraint(equalTo: clipView.heightAnchor)
+        fill.priority = .defaultLow
         NSLayoutConstraint.activate([
-            paneView.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
-            paneView.trailingAnchor.constraint(equalTo: scrollView.contentView.trailingAnchor),
-            paneView.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
-            paneView.heightAnchor.constraint(equalToConstant: SummaryPaneView.Metrics.paneHeight),
+            paneView.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
+            paneView.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
+            paneView.topAnchor.constraint(equalTo: clipView.topAnchor),
+            paneView.heightAnchor.constraint(greaterThanOrEqualTo: clipView.heightAnchor),
+            minimum, fill,
         ])
         return scrollView
     }
@@ -92,11 +112,95 @@ final class SummaryPaneController: NSViewController, PaneController {
         scrollView.tile()
         let inScroll = paneView.convert(paneView.bounds, to: scrollView)
         let gapAbove = scrollView.isFlipped ? inScroll.minY : scrollView.bounds.height - inScroll.maxY
-        return [PaneAssertion(
-            name: "summary-content-pins-to-the-top-of-a-taller-window",
-            pass: abs(gapAbove) < 1,
-            detail: String(format: "gapAbove=%.1f paneHeight=%.0f viewport=%.0f", gapAbove, inScroll.height, tall)
-        )]
+        let state = AppState()
+        state.pendingProcessPID = 4242
+        requestMemoryProcesses(in: state)
+        var responsive = true
+        let frames = selfCheckFramesPrivateLive()
+        paneView.apply(SummaryModel.project(frames), sampledAt: nil, interval: SampleRate.hz10,
+                       processSampledAt: frames.capturedAt)
+        for width: CGFloat in [840, 1151, 1152, 1172, 1660, 840] {
+            scrollView.setFrameSize(CGSize(width: width, height: 540))
+            for _ in 0..<3 {
+                scrollView.layoutSubtreeIfNeeded()
+                paneView.needsLayout = true
+                scrollView.layoutSubtreeIfNeeded()
+            }
+            let cards = paneView.cardFrames()
+            let minimum = paneView.minimumDocumentHeight(forWidth: paneView.bounds.width)
+            let stacked = paneView.bounds.width - 32 < SummaryMetrics.processBreakpoint
+            responsive = responsive && abs(paneView.bounds.height - minimum) < 1
+                && cards[3].height == 360 && cards[1].height >= 320
+                && cards[4].height >= 180 && MemoryCardLayout.disjoint(cards)
+                && (stacked ? cards[2].maxY < cards[1].minY : cards[2].minY == cards[1].minY)
+        }
+        func settle() {
+            for _ in 0..<3 {
+                scrollView.layoutSubtreeIfNeeded()
+                paneView.needsLayout = true
+                scrollView.layoutSubtreeIfNeeded()
+            }
+        }
+
+        // The pane now fills a taller viewport, so its own edge says nothing about where
+        // the content sits. The first card's top edge does.
+        scrollView.setFrameSize(CGSize(width: 1172, height: tall))
+        settle()
+        let tallCards = paneView.cardFrames()
+        let cardGap: CGFloat = tallCards.count > 3 ? paneView.bounds.height - tallCards[3].maxY : -1
+        let paneInScroll = paneView.convert(paneView.bounds, to: scrollView)
+        let paneGap = scrollView.isFlipped ? paneInScroll.minY : scrollView.bounds.height - paneInScroll.maxY
+        var pinned = abs(gapAbove) < 1
+        pinned = pinned && abs(paneGap) < 1
+        pinned = pinned && abs(cardGap - SummaryMetrics.outerPadding) < 1
+
+        // §4.1's wide profile through the scroll view the app installs: a viewport taller
+        // than the document reaches the pane as spare height, and the tile rows take it.
+        let wideWidth: CGFloat = 2400
+        scrollView.setFrameSize(CGSize(width: wideWidth, height: 540))
+        settle()
+        let wideMinimum = paneView.minimumDocumentHeight(forWidth: paneView.bounds.width)
+        let shortCards = paneView.cardFrames()
+        let baseTileHeight: CGFloat = shortCards.count > 4 ? shortCards[4].height : 0
+        scrollView.setFrameSize(CGSize(width: wideWidth, height: wideMinimum + 400))
+        settle()
+        let viewport = scrollView.contentView.bounds.height
+        let grownCards = paneView.cardFrames()
+        let grownTileHeight: CGFloat = grownCards.count > 4 ? grownCards[4].height : 0
+        let spare = viewport - paneView.minimumDocumentHeight(forWidth: paneView.bounds.width)
+        let wideRowCount = SummaryMetrics.tileRows(contentWidth: paneView.bounds.width - SummaryMetrics.outerPadding * 2).count
+        let expectedGrowth = min(SummaryMetrics.tileRowMaxGrowth, spare / CGFloat(max(1, wideRowCount)))
+        let grownTop: CGFloat = grownCards.count > 3 ? paneView.bounds.height - grownCards[3].maxY : -1
+        // A legacy scroller takes its own width out of the document, so near is enough.
+        var grows = paneView.bounds.width > wideWidth - 100
+        grows = grows && abs(paneView.bounds.height - viewport) < 1
+        grows = grows && spare > 100 && expectedGrowth > 0
+        grows = grows && abs(grownTileHeight - baseTileHeight - expectedGrowth) < 1
+        grows = grows && abs(grownTop - SummaryMetrics.outerPadding) < 1
+
+        return [
+            PaneAssertion(
+                name: "summary-content-pins-to-the-top-of-a-taller-window",
+                pass: pinned,
+                detail: String(format: "gapAbove=%.1f paneGap=%.1f cardGap=%.1f paneHeight=%.0f viewport=%.0f",
+                               gapAbove, paneGap, cardGap, inScroll.height, tall)
+            ),
+            PaneAssertion(
+                name: "summary-tile-rows-grow-in-a-taller-wide-window",
+                pass: grows,
+                detail: String(format: "pane=%.0fx%.0f viewport=%.0f spare=%.0f tile %.0f to %.0f, expected +%.0f",
+                               paneView.bounds.width, paneView.bounds.height, viewport, spare,
+                               baseTileHeight, grownTileHeight, expectedGrowth)
+            ),
+            PaneAssertion(
+                name: "summary-memory-action-requests-memory-sort-without-old-selection",
+                pass: state.selectedPane == .processes && state.pendingProcessSortKey == .memory
+                    && state.pendingProcessPID == nil,
+                detail: "Processes selected; Memory sort requested; prior PID cleared"
+            ),
+            PaneAssertion(name: "summary-responsive-height-and-process-row", pass: responsive,
+                          detail: "minimum/default/wide and both sides of 1120pt breakpoint; 360pt memory, 320pt CPU, 180pt tiles; resize back")
+        ]
     }
 
     override func viewDidLoad() {
@@ -178,10 +282,6 @@ final class SummaryPaneController: NSViewController, PaneController {
                 // 20, … in every state, so §4.7's clock and health phrase stay at 1 Hz on the
                 // panes where they are actually on screen.
                 if tick % 10 == 0 {
-                    state.statusLeading = model.status.leading
-                    state.statusPhraseToken = model.status.phraseToken
-                    state.statusTooltip = model.status.tooltip
-                    state.clock = Self.clockText()
                     // §9.2. Republished every second while Summary is installed. When the host
                     // releases this controller the last value stays put and its own timestamp
                     // makes the age climb, which is what System Info's row is meant to show.

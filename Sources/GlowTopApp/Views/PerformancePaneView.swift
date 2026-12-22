@@ -34,7 +34,7 @@ final class PerformancePaneView: NSView {
         static let captionHeight: CGFloat = 11
         /// Caption to its first row.
         static let captionGap: CGFloat = 4
-        /// Between the P block and the E block — larger than `rowGap`, because the gap *is*
+        /// Between one tier's block and the next. Larger than `rowGap`, because the gap *is*
         /// the grouping D-06 asks for.
         static let blockGap: CGFloat = 10
         /// §4.2's 24 pt headline band, the height `layoutCardText` gives a headline.
@@ -46,14 +46,14 @@ final class PerformancePaneView: NSView {
         /// Last row's label to the footer.
         static let footerGap: CGFloat = 6
 
-        /// Capped at the larger cluster's core count so every cell in the grid is one width:
-        /// two clusters at two cell widths would make an E core at 100 % look different
-        /// from a P core at 100 % by *size* as well as by caption (§5.1.4).
-        static func cellsPerRow(cardWidth: CGFloat, performanceCores: Int,
-                                efficiencyCores: Int) -> Int {
+        /// Capped at the largest block's core count so every cell in the grid is one width:
+        /// blocks at different cell widths would make a core of one tier at 100 % look
+        /// different from a core of another at 100 % by *size* as well as by caption
+        /// (§5.1.4). `blockSizes` is one entry per tier, however many tiers the chip has.
+        static func cellsPerRow(cardWidth: CGFloat, blockSizes: [Int]) -> Int {
             let inner = cardWidth - CardMetrics.cardPadding * 2
             let fits = max(1, Int((inner + gutter) / (minCellWidth + gutter)))
-            return max(1, min(fits, max(performanceCores, efficiencyCores)))
+            return max(1, min(fits, blockSizes.max() ?? 1))
         }
 
         static func cellWidth(cardWidth: CGFloat, cellsPerRow: Int) -> CGFloat {
@@ -74,15 +74,14 @@ final class PerformancePaneView: NSView {
         }
 
         /// 157 pt at 14 cores (10 P + 4 E) at every window width §3.1 allows.
-        static func gridHeight(performanceCores: Int, efficiencyCores: Int,
-                               cardWidth: CGFloat) -> CGFloat {
-            let perRow = cellsPerRow(cardWidth: cardWidth, performanceCores: performanceCores,
-                                     efficiencyCores: efficiencyCores)
-            let pBlock = blockHeight(performanceCores, cellsPerRow: perRow)
-            let eBlock = efficiencyCores > 0
-                ? blockGap + blockHeight(efficiencyCores, cellsPerRow: perRow) : 0
+        static func gridHeight(blockSizes: [Int], cardWidth: CGFloat) -> CGFloat {
+            let perRow = cellsPerRow(cardWidth: cardWidth, blockSizes: blockSizes)
+            let drawn = blockSizes.filter { $0 > 0 }
+            var blocks: CGFloat = 0
+            for size in drawn { blocks += blockHeight(size, cellsPerRow: perRow) }
+            blocks += CGFloat(max(0, drawn.count - 1)) * blockGap
             return CardMetrics.cardPadding + headerHeight + headerGap
-                + pBlock + eBlock
+                + blocks
                 + footerGap + footerHeight + CardMetrics.cardPadding
         }
     }
@@ -114,6 +113,14 @@ final class PerformancePaneView: NSView {
     private var chartLayers: [ChartLayer] = []
     private var lastPlottedSignature: Int = 0
     private var lastScrollStep: Int = -1
+    private lazy var metricAccessibility = MetricAccessibility(host: self, namespace: "Performance")
+    private lazy var memoryDetails = MetricDetailsControl(host: self, label: "Memory")
+    private let memoryPressureStrip = MemoryPressureStrip()
+    private var memoryLegendSwatches: [CAShapeLayer] = []
+    /// Updated by layout when core rows wrap at a different document width.
+    var minimumDocumentHeightConstraint: NSLayoutConstraint?
+    static let minimumCPUHeight: CGFloat = 180
+    static let minimumMemoryHeight: CGFloat = 240
 
     // MARK: - §6.2's link and §6.7's counter
 
@@ -128,7 +135,10 @@ final class PerformancePaneView: NSView {
     private var cellLabels: [CATextLayer] = []
     private var blockCaptions: [CATextLayer] = []
     private var builtCoreCount = 0
-    private var builtPerformanceCores = 0
+    /// One list of kernel indices per drawn block, in display order (§5.1.4), and whether
+    /// each block's caption is the dimmer one.
+    private var builtBlocks: [[Int]] = []
+    private var builtBlockDimming: [Bool] = []
     private var builtCellWidth: CGFloat = 0
 
     /// Phase 0's grid-card height: 157 pt until the first sample says how many cores there
@@ -143,6 +153,7 @@ final class PerformancePaneView: NSView {
         wantsLayer = true
         layer?.backgroundColor = Theme.cgColor(hex: theme.background)
         buildStaticLayers()
+        layer?.addSublayer(memoryPressureStrip)
         NotificationCenter.default.addObserver(
             self, selector: #selector(handleThemeDidChange(_:)),
             name: ThemeStore.didChange, object: nil
@@ -174,6 +185,10 @@ final class PerformancePaneView: NSView {
         }
         applyGrid(model, interval: interval)
         applyText(model)
+        memoryDetails.update(model.memory.details)
+        memoryPressureStrip.apply(model.memory.pressureHistory,
+                                  endingAt: model.memory.pressureHistoryEndAt, theme: theme)
+        updateAccessibility()
 
         // A chart redraws when a plotted value changed, not on every tick.
         let signature = plotSignature(model)
@@ -188,6 +203,10 @@ final class PerformancePaneView: NSView {
         hasher.combine(model.cpuSeries.first?.values.last)
         hasher.combine(model.cpuSeries.last?.values.last)
         hasher.combine(model.memory.series.first?.values.last)
+        for point in model.memory.pressureHistory {
+            hasher.combine(point.observedAt)
+            hasher.combine(point.colorToken)
+        }
         return hasher.finalize()
     }
 
@@ -219,7 +238,7 @@ final class PerformancePaneView: NSView {
         CardChrome.applyCardText(
             model.memory, headline: textLayers["memory.headline"],
             footer: textLayers["memory.footer"], unavailable: textLayers["memory.unavailable"],
-            theme: theme
+            theme: theme, headlineToken: model.memory.verdict?.colorToken
         )
     }
 
@@ -227,30 +246,46 @@ final class PerformancePaneView: NSView {
 
     private var gridCardWidth: CGFloat { contentWidth }
 
-    /// Rebuilds the grid's layers when the core count, the cluster split or the cell width
+    /// The model's blocks reduced to what this grid can draw: indices it has a cell for,
+    /// and no empty block.
+    private static func drawableBlocks(_ model: PerformanceModel) -> (cores: [[Int]], dimming: [Bool]) {
+        let count = model.perCore.count
+        var cores: [[Int]] = []
+        var dimming: [Bool] = []
+        for block in model.coreLayout.blocks {
+            let valid = block.cores.filter { $0 >= 0 && $0 < count }
+            guard !valid.isEmpty else { continue }
+            cores.append(valid)
+            dimming.append(block.isDimmed)
+        }
+        return (cores, dimming)
+    }
+
+    /// Rebuilds the grid's layers when the core count, the tier blocks or the cell width
     /// changed. Returns `true` when it did.
     @discardableResult
     private func ensureGrid(for model: PerformanceModel) -> Bool {
         let count = model.perCore.count
-        let pCores = min(model.performanceCores, count)
-        let eCores = count - pCores
-        guard bounds.width > 1, count > 0 else { return false }
+        let blocks = Self.drawableBlocks(model)
+        let sizes = blocks.cores.map(\.count)
+        guard CardMetrics.finite(bounds),
+              gridCardWidth >= CardMetrics.cardPadding * 2 + Grid.minCellWidth,
+              count > 0 else { return false }
 
-        let perRow = Grid.cellsPerRow(cardWidth: gridCardWidth, performanceCores: pCores,
-                                      efficiencyCores: eCores)
+        let perRow = Grid.cellsPerRow(cardWidth: gridCardWidth, blockSizes: sizes)
         let width = Grid.cellWidth(cardWidth: gridCardWidth, cellsPerRow: perRow)
-        let height = Grid.gridHeight(performanceCores: pCores, efficiencyCores: eCores,
-                                     cardWidth: gridCardWidth)
-        let changed = count != builtCoreCount || pCores != builtPerformanceCores
+        let height = Grid.gridHeight(blockSizes: sizes, cardWidth: gridCardWidth)
+        let changed = count != builtCoreCount || blocks.cores != builtBlocks
+            || blocks.dimming != builtBlockDimming
             || abs(width - builtCellWidth) > 0.01 || height != gridHeight
         guard changed else { return false }
 
         gridHeight = height
-        buildGrid(coreCount: count, performanceCores: pCores, cellWidth: width)
+        buildGrid(coreCount: count, blocks: blocks.cores, dimming: blocks.dimming, cellWidth: width)
         return true
     }
 
-    private func buildGrid(coreCount: Int, performanceCores: Int, cellWidth: CGFloat) {
+    private func buildGrid(coreCount: Int, blocks: [[Int]], dimming: [Bool], cellWidth: CGFloat) {
         for meter in perCoreMeters {
             meter.unlit.removeFromSuperlayer()
             meter.lit.removeFromSuperlayer()
@@ -261,7 +296,8 @@ final class PerformancePaneView: NSView {
         cellLabels = []
         blockCaptions = []
         builtCoreCount = coreCount
-        builtPerformanceCores = performanceCores
+        builtBlocks = blocks
+        builtBlockDimming = dimming
         builtCellWidth = cellWidth
         guard let root = layer, coreCount > 0 else { return }
 
@@ -278,9 +314,11 @@ final class PerformancePaneView: NSView {
             cellLabels.append(label)
         }
 
-        // §4.3.2's cluster caption colours — literals with no §7.2 token, so they stay
-        // call-site constants naming their section (`SpecLiteralColor`).
-        for hex in [SpecLiteralColor.clusterCaptionP, SpecLiteralColor.clusterCaptionE] {
+        // §4.3.2's cluster caption colours: literals with no §7.2 token, so they stay
+        // call-site constants naming their section (`SpecLiteralColor`). One caption per
+        // block; the slowest tier of a multi-tier chip takes the dimmer of the two.
+        for isDimmed in dimming {
+            let hex = isDimmed ? SpecLiteralColor.clusterCaptionE : SpecLiteralColor.clusterCaptionP
             let caption = Self.monoLabel(hex: hex, scale: scale)
             root.addSublayer(caption)
             blockCaptions.append(caption)
@@ -314,46 +352,49 @@ final class PerformancePaneView: NSView {
             CardChrome.setText(cellLabels[index], text, theme: theme)
         }
 
-        let pCores = min(model.performanceCores, model.perCore.count)
-        let eCores = model.perCore.count - pCores
-        guard blockCaptions.count == 2 else { return }
-        // The counts come from the model, never from index order (§5.1.4).
-        CardChrome.setText(blockCaptions[0], "\(model.clusterWords.performance) · \(pCores) cores", theme: theme)
-        CardChrome.setText(blockCaptions[1], eCores > 0 ? "\(model.clusterWords.efficiency) · \(eCores) cores" : "", theme: theme)
+        // The words and the counts come from the model, never from index order (§5.1.4).
+        // The captions were built from the same blocks, so the two lists line up.
+        let drawn = model.coreLayout.blocks.filter { block in
+            block.cores.contains { $0 >= 0 && $0 < model.perCore.count }
+        }
+        for (position, block) in drawn.enumerated() where position < blockCaptions.count {
+            CardChrome.setText(blockCaptions[position], block.caption, theme: theme)
+        }
     }
 
-    /// Bottom-left origin, laid out top-down from `inner.maxY`: the header band, the P
-    /// block (caption, then rows), `blockGap`, then the E block. A cell's `layout(origin:)`
-    /// takes the bottom-left of its unlit body; its label sits `labelGap` below.
+    /// Bottom-left origin, laid out top-down from `inner.maxY`: the header band, then each
+    /// tier's block (caption, then rows) with `blockGap` between blocks. A cell's
+    /// `layout(origin:)` takes the bottom-left of its unlit body; its label sits `labelGap`
+    /// below. A block lists kernel indices, which need not be contiguous or ascending.
     private func layoutGrid(in cardFrame: CGRect, scale: CGFloat) {
         guard !perCoreMeters.isEmpty else { return }
         let inner = cardFrame.insetBy(dx: CardMetrics.cardPadding, dy: CardMetrics.cardPadding)
-        let pCores = builtPerformanceCores
-        let eCores = builtCoreCount - pCores
-        let perRow = Grid.cellsPerRow(cardWidth: cardFrame.width, performanceCores: pCores,
-                                      efficiencyCores: eCores)
+        let perRow = Grid.cellsPerRow(cardWidth: cardFrame.width, blockSizes: builtBlocks.map(\.count))
         let cellWidth = builtCellWidth
 
         var y = inner.maxY - Grid.headerHeight - Grid.headerGap
-        var first = 0
-        for (block, cores) in [pCores, eCores].enumerated() {
+        var drawnBlocks = 0
+        for (block, cores) in builtBlocks.enumerated() where block < blockCaptions.count {
             let caption = blockCaptions[block]
             caption.contentsScale = scale
-            guard cores > 0 else {
+            guard !cores.isEmpty else {
                 caption.frame = .zero
                 continue
             }
-            if block == 1 { y -= Grid.blockGap }
+            if drawnBlocks > 0 { y -= Grid.blockGap }
+            drawnBlocks += 1
             caption.frame = CGRect(x: inner.minX, y: y - Grid.captionHeight,
                                    width: inner.width, height: Grid.captionHeight)
             y -= Grid.captionHeight + Grid.captionGap
 
-            let rows = Grid.rows(cores, cellsPerRow: perRow)
+            let rows = Grid.rows(cores.count, cellsPerRow: perRow)
             for row in 0..<rows {
                 let cellBottom = y - Grid.cellHeight
                 for column in 0..<perRow {
-                    let index = first + row * perRow + column
-                    guard index < first + cores else { break }
+                    let position = row * perRow + column
+                    guard position < cores.count else { break }
+                    let index = cores[position]
+                    guard index < perCoreMeters.count, index < cellLabels.count else { continue }
                     let x = inner.minX + CGFloat(column) * (cellWidth + Grid.gutter)
                     perCoreMeters[index].updateScale(scale)
                     perCoreMeters[index].layout(origin: CGPoint(x: x, y: cellBottom))
@@ -365,7 +406,6 @@ final class PerformancePaneView: NSView {
                 y = cellBottom - Grid.labelGap - Grid.labelHeight
                 if row < rows - 1 { y -= Grid.rowGap }
             }
-            first += cores
         }
     }
 
@@ -406,6 +446,7 @@ final class PerformancePaneView: NSView {
             applyText(model)
         }
         for chart in chartLayers { chart.applyTheme(theme, colors: themeStore.colors) }
+        applyMemoryLegendTheme()
     }
 
     // MARK: - Static layer construction
@@ -453,6 +494,17 @@ final class PerformancePaneView: NSView {
             addText("\(card.key).unavailable", "", size: 11, weight: .regular,
                     token: "textDisabled", alignment: .center)
         }
+        addText("memory.pressureLabel", "Pressure · last 60 seconds", size: 11, weight: .medium,
+                token: "textSecondary", alignment: .left)
+        for (index, label) in ["Wired", "Active", "Compressed", "Reclaimable", "Swap (dashed)"].enumerated() {
+            addText("memory.legend.\(index)", label, size: 11, weight: .regular,
+                    token: "textSecondary", alignment: .left)
+            let swatch = CAShapeLayer()
+            swatch.actions = ["path": NSNull(), "fillColor": NSNull(), "strokeColor": NSNull()]
+            root.addSublayer(swatch)
+            memoryLegendSwatches.append(swatch)
+        }
+        applyMemoryLegendTheme()
 
         // §4.4's left axis labels. No right-hand axis exists on this pane (§14.10): there is
         // no temperature series for one to belong to, so none is created, blank or hidden.
@@ -477,23 +529,33 @@ final class PerformancePaneView: NSView {
     // MARK: - Layout
 
     private var contentWidth: CGFloat { bounds.width - CardMetrics.outerPadding * 2 }
+    private var canLayoutCards: Bool {
+        CardMetrics.canLayout(bounds, cards: cardFrames(), minimumInnerWidth: Grid.minCellWidth)
+    }
 
     private let logGeometry = ProcessInfo.processInfo.environment["GLOWTOP_LOG_GEOM"] != nil
 
     override func layout() {
         super.layout()
-        if let model { ensureGrid(for: model) }
+        guard CardMetrics.finite(bounds), bounds.width > 0, bounds.height > 0 else { return }
+        if let model, ensureGrid(for: model) { applyGrid(model, interval: sampleInterval) }
+        let minimum = minimumDocumentHeight(forWidth: bounds.width)
+        if minimumDocumentHeightConstraint?.constant != minimum {
+            minimumDocumentHeightConstraint?.constant = minimum
+        }
+        guard canLayoutCards else { return }
         layoutCards()
+        updateAccessibility()
         // `GLOWTOP_LOG_GEOM`, Summary's own hook: the grid's arithmetic as laid out, so a
         // record can quote `cellsPerRow` / `cellWidth` at a width rather than eyeball them.
         if logGeometry, bounds.width > 1, builtCoreCount > 0 {
-            let perRow = Grid.cellsPerRow(cardWidth: gridCardWidth,
-                                          performanceCores: builtPerformanceCores,
-                                          efficiencyCores: builtCoreCount - builtPerformanceCores)
-            print(String(format: "perf grid bounds=%.1fx%.1f cores=%d/%d cellsPerRow=%d cellWidth=%.1f gridHeight=%.1f history=%.1f",
-                         bounds.width, bounds.height, builtPerformanceCores,
-                         builtCoreCount - builtPerformanceCores, perRow, builtCellWidth,
-                         gridHeight, cardFrames()[1].height))
+            let sizes = builtBlocks.map(\.count)
+            let perRow = Grid.cellsPerRow(cardWidth: gridCardWidth, blockSizes: sizes)
+            // `cores=10/4` on the first reference machine: one number per tier block.
+            let split = sizes.map { String($0) }.joined(separator: "/")
+            print(String(format: "perf grid bounds=%.1fx%.1f cores=", bounds.width, bounds.height) + split
+                + String(format: " cellsPerRow=%d cellWidth=%.1f gridHeight=%.1f history=%.1f",
+                         perRow, builtCellWidth, gridHeight, cardFrames()[1].height))
             fflush(stdout)
         }
     }
@@ -506,25 +568,41 @@ final class PerformancePaneView: NSView {
         needsLayout = true
     }
 
-    /// §14.10: the grid card takes only what its rows need; the two history cards split the
-    /// remainder equally. Bottom-left origin, so the memory card's y is the lowest.
+    /// A short viewport scrolls instead of compressing labels into chart marks.
+    func minimumDocumentHeight(forWidth width: CGFloat) -> CGFloat {
+        let cardWidth = max(CardMetrics.cardPadding * 2 + Grid.minCellWidth,
+                            width - CardMetrics.outerPadding * 2)
+        let height: CGFloat
+        if let model, !model.perCore.isEmpty {
+            height = Grid.gridHeight(blockSizes: Self.drawableBlocks(model).cores.map(\.count),
+                                     cardWidth: cardWidth)
+        } else {
+            height = gridHeight
+        }
+        return height + Self.minimumCPUHeight + Self.minimumMemoryHeight
+            + CardMetrics.gap * 2 + CardMetrics.outerPadding * 2
+    }
+
+    /// The grid keeps its measured height. Each history receives half of the height
+    /// remaining after its own legible minimum has been reserved.
     func cardFrames() -> [CGRect] {
         let content = contentWidth
-        let available = bounds.height - CardMetrics.outerPadding * 2 - CardMetrics.gap * 2
-        let historyHeight = (available - gridHeight) / 2
+        let extra = max(0, bounds.height - minimumDocumentHeight(forWidth: bounds.width)) / 2
+        let cpuHeight = Self.minimumCPUHeight + extra
+        let memoryHeight = Self.minimumMemoryHeight + extra
         let x0 = CardMetrics.outerPadding
         let memoryY = CardMetrics.outerPadding
-        let cpuY = memoryY + historyHeight + CardMetrics.gap
-        let gridY = cpuY + historyHeight + CardMetrics.gap
+        let cpuY = memoryY + memoryHeight + CardMetrics.gap
+        let gridY = cpuY + cpuHeight + CardMetrics.gap
         return [
             CGRect(x: x0, y: gridY, width: content, height: gridHeight),
-            CGRect(x: x0, y: cpuY, width: content, height: historyHeight),
-            CGRect(x: x0, y: memoryY, width: content, height: historyHeight),
+            CGRect(x: x0, y: cpuY, width: content, height: cpuHeight),
+            CGRect(x: x0, y: memoryY, width: content, height: memoryHeight),
         ]
     }
 
     private func layoutCards() {
-        guard bounds.width > 1 else { return }
+        guard canLayoutCards else { return }
         let frames = cardFrames()
         let scale = window?.backingScaleFactor ?? 2
 
@@ -547,6 +625,16 @@ final class PerformancePaneView: NSView {
             chart.frame = plot
         }
         layoutAxisLabels(in: frames[1], scale: scale)
+        let memory = memoryLayout(frames[2])
+        memoryDetails.button.frame = memory.details
+        memoryPressureStrip.frame = memory.pressureStrip
+        textLayers["memory.pressureLabel"]?.contentsScale = scale
+        textLayers["memory.pressureLabel"]?.frame = memory.pressureLabel
+        layoutMemoryLegend(in: memory.legend, scale: scale)
+        if let model {
+            memoryPressureStrip.apply(model.memory.pressureHistory,
+                                      endingAt: model.memory.pressureHistoryEndAt, theme: theme)
+        }
         CATransaction.commit()
 
         // The paths are built in each container's own space, so a new frame is a new path.
@@ -565,14 +653,49 @@ final class PerformancePaneView: NSView {
                       height: max(top - bottom, 0))
     }
 
-    /// §14.10's card 3: a headline, so the plot's top is 31 pt under the inner edge; the
-    /// full inner width — §4.5's 260 pt meter is Summary's and is not repeated here.
-    func memoryPlotRect(_ cardFrame: CGRect) -> CGRect {
-        let inner = cardFrame.insetBy(dx: CardMetrics.cardPadding, dy: CardMetrics.cardPadding)
-        let top = inner.maxY - 31
-        let bottom = inner.minY + 16
-        return CGRect(x: inner.minX, y: bottom, width: inner.width,
-                      height: max(top - bottom, 0))
+    private func memoryLayout(_ cardFrame: CGRect) -> MemoryCardLayout.History {
+        MemoryCardLayout.History(inner: cardFrame.insetBy(dx: CardMetrics.cardPadding,
+                                                        dy: CardMetrics.cardPadding))
+    }
+
+    func memoryPlotRect(_ cardFrame: CGRect) -> CGRect { memoryLayout(cardFrame).plot }
+
+    private func applyMemoryLegendTheme() {
+        let tokens = ["accentMemory", "accentMemory", SummaryModel.memoryCompressedToken,
+                      SummaryModel.memoryCachedToken, "textSecondary"]
+        let opacity: [Float] = [0.9, 0.6, 0.55, 0.4, 1]
+        for (index, swatch) in memoryLegendSwatches.enumerated() {
+            let color = themeStore.colors.color(hex: Theme.hex(for: tokens[index], theme: theme))
+            swatch.fillColor = index == 4 ? nil : color
+            swatch.strokeColor = index == 4 ? color : nil
+            swatch.opacity = opacity[index]
+            swatch.lineWidth = 1
+            swatch.lineDashPattern = index == 4 ? [3, 2] : nil
+            textLayers["memory.legend.\(index)"]?.foregroundColor = theme.cgColor("textSecondary")
+        }
+        textLayers["memory.pressureLabel"]?.foregroundColor = theme.cgColor("textSecondary")
+    }
+
+    private func layoutMemoryLegend(in rect: CGRect, scale: CGFloat) {
+        let cellWidth = rect.width / 5
+        for index in memoryLegendSwatches.indices {
+            let x = rect.minX + CGFloat(index) * cellWidth
+            let swatch = memoryLegendSwatches[index]
+            swatch.contentsScale = scale
+            swatch.frame = CGRect(x: x, y: rect.minY + 3, width: 14, height: 8)
+            if index == 4 {
+                let path = CGMutablePath()
+                path.move(to: CGPoint(x: 0, y: 4))
+                path.addLine(to: CGPoint(x: 14, y: 4))
+                swatch.path = path
+            } else {
+                swatch.path = CGPath(rect: CGRect(x: 0, y: 0, width: 14, height: 8), transform: nil)
+            }
+            textLayers["memory.legend.\(index)"]?.contentsScale = scale
+            textLayers["memory.legend.\(index)"]?.frame = CGRect(
+                x: x + 20, y: rect.minY, width: max(0, cellWidth - 28), height: rect.height
+            )
+        }
     }
 
     private func layoutAxisLabels(in cardFrame: CGRect, scale: CGFloat) {
@@ -593,7 +716,7 @@ final class PerformancePaneView: NSView {
     /// when the scroll crossed a backing pixel (`tick()`), and on layout. §6.7's second
     /// number is counted here, where new pixels are actually produced.
     private func applyChartLayers() {
-        guard let model, chartLayers.count == 2 else { return }
+        guard let model, chartLayers.count == 2, canLayoutCards else { return }
         counter.countDraw()
 
         CATransaction.begin()
@@ -642,14 +765,40 @@ final class PerformancePaneView: NSView {
     /// bottom-leading, the unavailable line centred.
     private func layoutCardText(_ key: String, in frame: CGRect, scale: CGFloat) {
         let inner = frame.insetBy(dx: CardMetrics.cardPadding, dy: CardMetrics.cardPadding)
+        if key == "memory" {
+            let layout = memoryLayout(frame)
+            for (suffix, rect) in [("title", layout.title), ("headline", layout.headline),
+                                   ("footer", layout.footer)] {
+                textLayers["memory.\(suffix)"]?.contentsScale = scale
+                textLayers["memory.\(suffix)"]?.frame = rect
+            }
+            textLayers["memory.headline"]?.font = NSFont.systemFont(ofSize: 20, weight: .medium)
+            textLayers["memory.headline"]?.fontSize = 20
+            textLayers["memory.headline"]?.alignmentMode = .left
+            textLayers["memory.footer"]?.font = NSFont.systemFont(ofSize: 11, weight: .regular)
+            textLayers["memory.footer"]?.fontSize = 11
+            // Availability text occupies the empty chart in warming/unavailable states.
+            textLayers["memory.unavailable"]?.contentsScale = scale
+            textLayers["memory.unavailable"]?.frame = CGRect(
+                x: layout.plot.minX, y: layout.plot.midY - 7, width: layout.plot.width, height: 14
+            )
+            return
+        }
+        let headline = textLayers["\(key).headline"]
+        let headlineText = headline?.string as? String ?? ""
+        let measured = ceil((headlineText as NSString).size(
+            withAttributes: [.font: NSFont.systemFont(ofSize: 24, weight: .medium)]).width)
+        let largestPercentage = ceil(("100.0%" as NSString).size(
+            withAttributes: [.font: NSFont.systemFont(ofSize: 24, weight: .medium)]).width)
+        let headlineWidth = headlineText.isEmpty ? 0 : min(inner.width, max(measured, largestPercentage) + 2)
         if let title = textLayers["\(key).title"] {
             title.contentsScale = scale
-            title.frame = CGRect(x: inner.minX, y: inner.maxY - 13, width: inner.width, height: 13)
+            title.frame = CGRect(x: inner.minX, y: inner.maxY - 13,
+                                 width: max(0, inner.width - headlineWidth - 8), height: 13)
         }
-        if let headline = textLayers["\(key).headline"] {
-            headline.contentsScale = scale
-            headline.frame = CGRect(x: inner.minX, y: inner.maxY - 29, width: inner.width, height: 29)
-        }
+        headline?.contentsScale = scale
+        headline?.frame = CGRect(x: inner.maxX - headlineWidth, y: inner.maxY - 29,
+                                 width: headlineWidth, height: 29)
         if let footer = textLayers["\(key).footer"] {
             footer.contentsScale = scale
             footer.frame = CGRect(x: inner.minX, y: inner.minY, width: inner.width, height: 12)
@@ -658,6 +807,32 @@ final class PerformancePaneView: NSView {
             unavailable.contentsScale = scale
             unavailable.frame = CGRect(x: inner.minX, y: inner.midY - 7, width: inner.width, height: 14)
         }
+    }
+
+    private func updateAccessibility(force: Bool = false) {
+        guard let model, canLayoutCards else { return }
+        let frames = cardFrames()
+        let cores = model.perCore.enumerated().map { index, core in
+            MetricAccessibility.Value(id: "core.\(index)",
+              label: model.coreLayout.spokenLabel(core: index),
+              value: MetricAccessibility.value(core.label, state: core.state),
+              rect: index < cellLabels.count ? cellLabels[index].frame : frames[0])
+        }
+        let cards: [MetricAccessibility.Card] = [
+            .init(id: "cores", label: "Each processor core", rect: frames[0],
+                  values: [.init(id: "total", label: "Processor activity",
+                                 value: MetricAccessibility.value(model.cpuHeadline, state: model.cpuState))] + cores),
+            .init(id: "processor", label: "Processor history", rect: frames[1],
+                  values: [.init(id: "history", label: "Chart",
+                                 value: MetricAccessibility.value(model.cpuFooter, state: model.cpuState),
+                                 help: "Recent processor and system activity samples. Busy hardware is not automatically a problem.")]),
+            .init(id: "memory", label: "Memory", rect: frames[2],
+                  values: MetricAccessibility.cardValues(model.memory,
+                    chart: "Recent memory allocation samples: wired, active, compressed, and reclaimable. Dashed line: swap, not part of physical RAM. " + MemoryPressureStrip.summary(model.memory.pressureHistory,
+                                                                               endingAt: model.memory.pressureHistoryEndAt)),
+                  button: memoryDetails.button)
+        ]
+        metricAccessibility.update(cards, force: force)
     }
 
     // MARK: - Display link (§6.2)
@@ -740,6 +915,129 @@ extension PerformancePaneView {
         return (view, context, scan)
     }
 
+    /// Gate 12, M04: the grid on machines whose tiers are not the classic pair (§5.1.4).
+    /// One block per tier, fastest first; every cell one width, inside the card and clear of
+    /// every other cell; the block captions worded by the model; and VoiceOver's label for
+    /// each core taken from the same layout the pixels use.
+    private static func coreTopologySelfCheck() -> [PaneAssertion] {
+        var results: [PaneAssertion] = []
+        for machine in SelfCheckMachine.allCases {
+            let frames = selfCheckFrames(machine: machine)
+            for mode in [DisplayMode.simple, .technical] {
+                let model = PerformanceModel.project(frames, mode: mode)
+                let blocks = model.coreLayout.blocks
+                var valid = !blocks.isEmpty && model.coreLayout.order.sorted() == Array(0..<model.perCore.count)
+                var notes: [String] = []
+                for width in [840, 1172, 1660] {
+                    let view = PerformancePaneView(frame: CGRect(x: 0, y: 0, width: width, height: selfCheckHeight))
+                    view.apply(model, sampledAt: nil, interval: SampleRate.hz10)
+                    let height = max(CGFloat(selfCheckHeight), view.minimumDocumentHeight(forWidth: CGFloat(width)))
+                    view.setFrameSize(CGSize(width: CGFloat(width), height: height))
+                    view.needsLayout = true
+                    view.layoutSubtreeIfNeeded()
+
+                    let card = view.cardFrames()[0].insetBy(dx: -0.5, dy: -0.5)
+                    let cells = view.cellLabels.map(\.frame)
+                    var ok = cells.count == model.perCore.count
+                        && view.perCoreMeters.count == model.perCore.count
+                        && view.blockCaptions.count == blocks.count
+                        && MemoryCardLayout.disjoint(cells)
+                        && cells.allSatisfy { $0.width > 0 && $0.height > 0 && card.contains($0) }
+                    if ok, let first = cells.first {
+                        ok = cells.allSatisfy { abs($0.width - first.width) < 0.01 }
+                    }
+                    var floor = CGFloat.greatestFiniteMagnitude
+                    for (position, block) in blocks.enumerated() where ok {
+                        let caption = view.blockCaptions[position]
+                        ok = (caption.string as? String) == block.caption
+                            && card.contains(caption.frame) && caption.frame.maxY <= floor + 0.5
+                        // Reading order inside a block follows the block's own core list.
+                        for (earlier, later) in zip(block.cores, block.cores.dropFirst()) where ok {
+                            let a = cells[earlier], b = cells[later]
+                            let sameRow = abs(a.minY - b.minY) < 0.01
+                            ok = sameRow ? b.minX >= a.maxX : b.maxY <= a.minY + 0.01
+                        }
+                        // Every cell of this block sits under its caption and above the next block.
+                        for core in block.cores where ok {
+                            ok = cells[core].maxY <= caption.frame.minY + 0.5
+                            floor = min(floor, cells[core].minY)
+                        }
+                    }
+                    view.updateAccessibility(force: true)
+                    valid = valid && ok
+                    notes.append("\(width)pt:\(ok ? "ok" : "bad")")
+                }
+                let spoken = (0..<model.perCore.count).map { model.coreLayout.spokenLabel(core: $0) }
+                let namesItsTiers = spoken.allSatisfy { $0.contains(", ") }
+                let hasEfficiencyTier = frames.topology?.tiers.contains { $0.name.lowercased() == "efficiency" } ?? true
+                let wording = hasEfficiencyTier || !spoken.contains { $0.contains("efficien") }
+                results.append(PaneAssertion(
+                    name: "perf-core-topology-\(machine.rawValue)-\(mode.rawValue)",
+                    pass: valid && namesItsTiers && wording,
+                    detail: "\(model.perCore.count) cores; \(blocks.map(\.caption).joined(separator: " | ")); "
+                        + notes.joined(separator: " ")
+                ))
+            }
+        }
+        return results
+    }
+
+    /// Exercise the real layers and controls at the minimum, default, and wide detail
+    /// widths. Bounding-box checks catch collisions that a nonempty screenshot cannot.
+    private static func memoryLayoutSelfCheck() -> [PaneAssertion] {
+        var results: [PaneAssertion] = []
+        let sizes = [CGSize(width: 840, height: 633), CGSize(width: 1172, height: 778),
+                     CGSize(width: 1660, height: 980)]
+        let states: [MetricState] = [.live, .warming, .stalled, .unavailable(reason: "permission denied")]
+        let pressureStates: [MemoryPressureState] = [.comfortable, .warning, .critical, .unknown,
+                                                     .unavailable, .warming, .stale]
+        for (sizeIndex, size) in sizes.enumerated() {
+            for mode in [DisplayMode.simple, .technical] {
+                let view = PerformancePaneView(frame: CGRect(origin: .zero, size: size))
+                var valid = true
+                var checks = 0
+                for state in states {
+                    let frames = state == .live ? selfCheckFrames() : selfCheckFrames(cpuAndMemory: state)
+                    view.apply(PerformanceModel.project(frames, mode: mode),
+                               sampledAt: nil, interval: SampleRate.hz10)
+                    for pressure in pressureStates {
+                        view.textLayers["memory.headline"]?.string = pressure.label
+                        view.needsLayout = true
+                        view.layoutSubtreeIfNeeded()
+                        let card = view.cardFrames()[2]
+                        let layout = view.memoryLayout(card)
+                        let headlineWidth = ceil((pressure.label as NSString).size(
+                            withAttributes: [.font: NSFont.systemFont(ofSize: 20, weight: .medium)]).width)
+                        let legendRegions = view.memoryLegendSwatches.map(\.frame)
+                            + (0..<5).compactMap { view.textLayers["memory.legend.\($0)"]?.frame }
+                        valid = valid && MemoryCardLayout.disjoint(layout.regions)
+                            && MemoryCardLayout.disjoint(legendRegions)
+                            && layout.regions.allSatisfy { card.contains($0) }
+                            && headlineWidth <= layout.headline.width
+                            && layout.plot.height >= 80
+                            && view.cardFrames()[1].height >= minimumCPUHeight
+                        checks += 1
+                    }
+                }
+                results.append(PaneAssertion(
+                    name: "perf-memory-bands-\(sizeIndex)-\(mode.rawValue)", pass: valid,
+                    detail: "\(Int(size.width))pt; \(checks) state/headline combinations; no text/graphic collisions"
+                ))
+                if let directory = ProcessInfo.processInfo.environment["GLOWTOP_SELFCHECK_PNG_PERF_DIRECTORY"] {
+                    view.apply(PerformanceModel.project(selfCheckFrames(), mode: mode),
+                               sampledAt: nil, interval: SampleRate.hz10)
+                    view.needsLayout = true
+                    view.layoutSubtreeIfNeeded()
+                    view.pinChartsToOffscreenScale()
+                    if let (context, _) = renderPaneOffscreen(view, width: Int(size.width), height: Int(size.height)) {
+                        writeSelfCheckPNG(context, to: "\(directory)/performance-\(Int(size.width))-\(mode.rawValue).png")
+                    }
+                }
+            }
+        }
+        return results
+    }
+
     /// Five assertions over rendered pixels: the grid's cells, both charts' marks, §4.4's
     /// omitted right axis, and §4.8's warming appearance — a presence and two absences in
     /// one assertion, because an absence-only check passes on a blank render.
@@ -755,6 +1053,12 @@ extension PerformancePaneView {
         let theme = view.theme
         let cards = view.cardFrames()
         var results: [PaneAssertion] = []
+        view.updateAccessibility(force: true)
+        results += view.metricAccessibility.selfCheck(expectedCards: 3)
+        results.append(view.memoryDetails.selfCheck())
+        results += memoryLayoutSelfCheck()
+        results += coreTopologySelfCheck()
+        results += PerformancePaneController.scrollingSelfCheck()
 
         // 1 — the grid's cells are lit somewhere inside the grid card.
         let gridInner = cards[0].insetBy(dx: CardMetrics.cardPadding, dy: CardMetrics.cardPadding)

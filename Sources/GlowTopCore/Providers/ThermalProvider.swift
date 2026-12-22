@@ -55,10 +55,26 @@ public struct ThermalProvider: MetricProvider {
         return ThermalSample(sensors: sorted, maxCelsius: sorted[0].celsius, rejected: rejected)
     }
 
+    /// §5.8.2's calibration rule. A sensor whose name's last word is `tcal` is a calibration
+    /// reference, not a temperature being measured: `PMU tcal` reads 51.82 °C on both
+    /// reference machines, at rest and under load alike, which put it above every real
+    /// sensor on the second one (30 to 34 °C at rest, recon of 2026-12-22) and made it the
+    /// headline. The match is on the whole last word, so no name that merely contains the
+    /// letters is caught.
+    static func isCalibrationReference(name: String) -> Bool {
+        name.split(separator: " ").last.map { $0.lowercased() == "tcal" } ?? false
+    }
+
+    /// §5.8.2's whole filter, pure: a sensor is kept when it reads 0...120 °C and is not a
+    /// calibration reference. Everything else is `rejected` with its raw value.
+    static func isKept(_ sensor: ThermalSample.Sensor) -> Bool {
+        (0...120).contains(sensor.celsius) && !isCalibrationReference(name: sensor.name)
+    }
+
     /// §5.8.2's filter: sensors reading 0...120 °C are kept, everything else is `rejected`
-    /// with its raw value -- no further filtering (the discretion table). Every copied CF
-    /// object released, the client released, a service with no readable name or no event
-    /// **skipped**, never force-unwrapped.
+    /// with its raw value, and so is a calibration reference -- no further filtering (the
+    /// discretion table). Every copied CF object released, the client released, a service
+    /// with no readable name or no event **skipped**, never force-unwrapped.
     static func readSensors() -> (kept: [ThermalSample.Sensor], rejected: [ThermalSample.Sensor])? {
         guard let create = clientCreateFn, let setMatching = clientSetMatchingFn,
               let copyServices = clientCopyServicesFn, let copyProperty = serviceCopyPropertyFn,
@@ -95,7 +111,7 @@ public struct ThermalProvider: MetricProvider {
 
             let celsius = getFloat(eventPtr, temperatureField)
             let sensor = ThermalSample.Sensor(name: name, celsius: celsius)
-            if (0...120).contains(celsius) {
+            if isKept(sensor) {
                 kept.append(sensor)
             } else {
                 rejected.append(sensor)

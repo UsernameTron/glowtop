@@ -53,9 +53,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
 
-        // §3.1: the window remembers where it was.
-        DispatchQueue.main.async {
-            NSApp.windows.first?.setFrameAutosaveName("GlowTopMainWindow")
+        // §3.1: the window remembers where it was. The first time, with nothing to
+        // remember, it is sized from the screen it opened on.
+        DispatchQueue.main.async { [weak self] in
+            guard let window = NSApp.windows.first else { return }
+            self?.applyFirstLaunchFrame(to: window)
+            window.setFrameAutosaveName(AppDelegate.frameAutosaveName)
         }
 
         // Measurement hooks (SPEC.md §13.1.5). These pin the variables the overhead
@@ -64,6 +67,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             self?.applyMeasurementHooks()
         }
+    }
+
+    private static let frameAutosaveName = "GlowTopMainWindow"
+
+    /// §3.1: no saved frame means GlowTop has not been opened on this Mac before. AppKit
+    /// keeps a window's frame in the defaults under `NSWindow Frame <name>`; when that is
+    /// there, this does nothing and the saved frame is restored as it always was.
+    private func applyFirstLaunchFrame(to window: NSWindow) {
+        let saved = UserDefaults.standard.string(forKey: "NSWindow Frame \(AppDelegate.frameAutosaveName)")
+        guard saved == nil, let screen = window.screen ?? NSScreen.main else { return }
+        let visible = screen.visibleFrame
+        let usable = PlotRect(x: Double(visible.minX), y: Double(visible.minY),
+                              width: Double(visible.width), height: Double(visible.height))
+        guard let frame = WindowSizing.firstLaunchFrame(visibleFrame: usable) else { return }
+        window.setFrame(NSRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height),
+                        display: true)
     }
 
     private var coverWindow: NSWindow?
@@ -81,6 +100,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let frame = screen.visibleFrame
             let dims = environment["GLOWTOP_WINDOW_SIZE"]?.split(separator: "x").compactMap { Double($0) }
             let size = dims?.count == 2 ? CGSize(width: dims![0], height: dims![1]) : CGSize(width: 900, height: 400)
+            // A measured run must not become the frame the next ordinary launch restores
+            // (§3.1). Before this, the harness's arm size was what every later launch got.
+            window.setFrameAutosaveName("")
             window.minSize = .zero
             window.contentMinSize = .zero
             window.setFrame(

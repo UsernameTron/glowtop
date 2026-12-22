@@ -1,10 +1,10 @@
 # GlowTop
 
-A native macOS system monitor for Apple Silicon. The Summary dashboard shows per-core CPU meters, a CPU / temperature / kernel overlay chart, a top-process table, a memory timeline, and Disks / Network / Energy / GPU / NPU / Thermals tiles. Eleven more pages cover Performance, Processes, System Info, Startup apps, Users, Services, Power & Freq, Connections, Installed Apps, Disk Space (a drillable treemap) and Colors. Everything animates at the display's own refresh rate (120 fps on a ProMotion panel) on a near-black neon dashboard.
+A native macOS system monitor for Apple Silicon. The Summary dashboard leads with memory health, readable allocation quantities, recent pressure, and the largest visible memory processes. Per-core CPU meters, a CPU / temperature / kernel overlay chart, a top-process table, and Disks / Network / Energy / GPU / NPU / Thermals / GPU memory / Cooling tiles follow. Performance retains the detailed allocation history with a labelled legend. Eleven more pages cover Performance, Processes, System Info, Startup apps, Users, Services, Power & Freq, Connections, Installed Apps, Disk Space (a drillable treemap) and Colors. Everything animates at the display's own refresh rate (120 fps on a ProMotion panel) on a near-black neon dashboard.
 
 ![GlowTop Summary dashboard](docs/images/summary.png)
 
-Written for people, not just engineers: the dashboard opens in **Simple mode**, where every card is labelled in plain words, most carry a one-word verdict (`Normal`, `Busy`, `Hot`, `Low on memory`), and each explains itself on hover, and the status bar says what your Mac is doing in a sentence. `View › Use Technical Labels` switches to the engineering names and numbers, unchanged.
+Written for people, not just engineers: **Simple mode** leads with an evidence-backed status and useful next step. Memory health follows macOS pressure, while allocation remains supporting detail. Neural Engine readings are power, not utilization; process **Energy score** is a relative comparison, not battery percentage. Custom metric cards expose their values to VoiceOver, and keyboard-accessible Details explain sources, freshness and limitations. `View › Use Technical Labels` retains engineering quantities.
 
 **[Download the latest release](https://github.com/UsernameTron/glowtop/releases/latest)** · **[User guide](docs/USER-GUIDE.md)** (plain English, every page explained) · **[Report a problem](https://github.com/UsernameTron/glowtop/issues)**
 
@@ -23,7 +23,7 @@ Download `GlowTop-<version>.dmg` and its `.sha256` file from the [releases page]
 Verify the download before opening it, from the folder that holds both files:
 
 ```bash
-shasum -a 256 -c GlowTop-1.2.0.dmg.sha256
+shasum -a 256 -c GlowTop-1.3.0.dmg.sha256
 ```
 
 ## What it can see, and what it never does
@@ -31,7 +31,7 @@ shasum -a 256 -c GlowTop-1.2.0.dmg.sha256
 - **It makes no network connections.** No update checks, no analytics, no crash reports. The Connections page reads the system's socket table; it never opens a socket or resolves a name. Every release is checked with `lsof` against the running app for this.
 - **It never asks for your password or for root**, and it never runs `powermetrics` or any privileged helper.
 - **It is deliberately not sandboxed.** The sandbox blocks the three calls the app is built around: listing every process (sandboxed, it would see only itself), reading other processes' CPU and memory, and quitting a process it does not own. That rules out the App Store; it is the only way this app can show what it shows.
-- **Private APIs, read-only.** The GPU, NPU, Energy, Thermals and Frequency readings come from IOReport and IOKit, loaded with `dlopen` because Apple publishes no stable header for them. Every one of those readers fails safe: if an interface is unavailable on a given macOS release, its tile shows `—` instead of a wrong number or a crash. Set `GLOWTOP_DISABLE_PRIVATE=1` to force every private-sourced tile dark and confirm the rest of the app still runs at full frame rate.
+- **Private APIs, read-only.** The GPU, NPU, Energy, Thermals and Frequency readings come from IOReport and IOKit, loaded with `dlopen` because Apple publishes no stable header for them. Since 1.3, fan speeds come from the System Management Controller and GPU memory from the graphics driver's registry entry, both through IOKit and both read-only: GlowTop never sets a fan speed. Every one of those readers fails safe: if an interface is unavailable on a given macOS release, its tile shows a dash instead of a wrong number or a crash. Set `GLOWTOP_DISABLE_PRIVATE=1` to force every private-sourced tile dark and confirm the rest of the app still runs at full frame rate.
 - **Permissions.** GlowTop asks for no Full Disk Access and shows no permission prompt in normal use. The one exception is the Disk Space page: walking into a folder macOS protects can trigger a one-time system prompt. Denying it is safe — the folder renders as a locked node with no size shown.
 - **Write actions.** The only things GlowTop can do to the running system are: quit a process, and enable or disable a Startup Apps entry or start or stop a Service — the last two only for jobs in your own `~/Library/LaunchAgents`, never system-wide or root-owned jobs. Each shows a confirmation sheet naming exactly what will happen, and every attempt, success or failure, is appended to `~/Library/Logs/GlowTop/actions.log`.
 
@@ -51,16 +51,21 @@ defaults delete com.glowtop.GlowTop theme.presetName theme.customTokens theme.ve
 
 ## Build from source
 
-Needs **full Xcode** (verified with Xcode 27 / Swift 6.4; `Package.swift` declares tools version 5.10), not just the Command Line Tools — the SwiftUI macro plugin ships only with Xcode. After any Xcode update, accept its license first (`sudo xcodebuild -license accept`) or every `swift` command will refuse to run. The Swift 6.1.2 toolchain that ships with Xcode 16.4 is not warning-free: it reports two strict-concurrency warnings in the app target.
+Use Swift 6.4 with a compatible macOS SDK (full Xcode 27 is the standard setup; `Package.swift` declares tools version 5.10). Command Line Tools also build and test with a compatible installed SDK: the local validation used macOS 26.5 because the default 27 SDK could not load `SwiftUIMacros`. The test runner uses Apple's bundled Swift Testing runtime and loads its macro library when needed. The Swift 6.1.2 toolchain that ships with Xcode 16.4 reports two strict-concurrency warnings in the app target.
 
 ```bash
 swift build                    # warning-free debug build
 swift run GlowTopApp           # launch the app
 swift run glowtop-probe cpu    # print live CPU samples as JSON lines
-swift test                     # 416 unit tests; one skips unless GLOWTOP_DISABLE_PRIVATE=1
+scripts/test-local.sh          # full unit suite; one conditional private-API skip
 make run                       # release build, ad-hoc sign, install to ~/Applications, launch
 scripts/package-app.sh --no-install   # build and sign without installing
 ```
+
+To select an installed SDK without changing system settings, pass `--sdk` to `swift build`
+and set `GLOWTOP_SDK` for the test runner and the two measurement scripts
+(`scripts/hardware-recon.sh`, `scripts/studio-baseline.sh`). The exact locally verified commands and limits
+are in [the validation report](docs/measurements/2026-10-20-trustworthy-status.md).
 
 A build you make yourself is ad-hoc signed and runs on your own Mac without any Gatekeeper step. If you copy an ad-hoc build to **another** Mac, macOS will refuse it; clear the quarantine flag there:
 

@@ -22,16 +22,34 @@ jobs:
       - name: Build (warnings are errors)
         run: swift build -Xswiftc -warnings-as-errors
       - name: Test
-        # Skipped here, run on real hardware as part of the maintainer's full 416-test gate:
+        # Skipped here, run on real hardware as part of the maintainer's full Core-suite gate:
         # five tests read Apple Silicon sensors GitHub's virtual machines do not expose, and
         # SummaryFramesTests drives live 10 Hz timing that a shared runner cannot hold.
         run: >-
-          swift test
+          scripts/test-local.sh
           --skip 'EnergyProviderTests/testFirstSampleWarms'
           --skip 'FrequencyProviderTests/testFirstSampleWarms'
           --skip 'GPUProviderTests/testFirstSampleWarms'
           --skip 'MetricStoreLoopTests/testFourLoopsRunAtFourDistinctRates'
           --skip 'ProcessProviderTests/testReadEnergyNanojoulesForOwnProcess'
           --skip 'SummaryFramesTests/'
+      - name: Native self-check (gate 12)
+        # The app renders its panes offscreen against fixed fixtures and checks geometry,
+        # pixels and accessibility structure, then exits. It reads no sensor: the fixtures
+        # stand in for the machine, so the arms for other core layouts run here too.
+        timeout-minutes: 5
+        run: |
+          mkdir -p "$RUNNER_TEMP/wide"
+          GLOWTOP_SELFCHECK=1 GLOWTOP_SELFCHECK_PNG_WIDE_DIRECTORY="$RUNNER_TEMP/wide" .build/debug/GlowTopApp
+      - name: Keep the wide-profile renders
+        # The Summary pane at 1732, 2400 and 2850 pt, drawn offscreen by the arm above.
+        # Nothing asserts on them; they are for a person to look at.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wide-profile-renders
+          path: ${{ runner.temp }}/wide
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Spec references resolve
         run: scripts/check-spec-refs.sh

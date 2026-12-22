@@ -71,7 +71,7 @@ public struct ClusterColumn: Sendable, Equatable {
 public struct PowerFreqModel: Sendable, Equatable {
     /// §14.1's locked column order, P0 then P1 then E, regardless of enumeration order.
     public let columns: [ClusterColumn]
-    /// Card 2's footer: the buffer's actual span, `12 s` growing to `60 s`.
+    /// Card 2's footer: observation count. Background sampling changes elapsed span.
     public let spanFooter: String
     /// §4.8 for the pane as a whole -- `.unavailable` only under §13.7.3's flag or a
     /// failed subscription (PWR-05); a single column's failure is `ClusterColumn.state`.
@@ -186,7 +186,8 @@ public struct PowerFreqModel: Sendable, Equatable {
     /// `voltage-states` table change mid-buffer would otherwise index out of range.
     /// Returns an empty array when nothing is countable.
     static func histogramShares(_ residency: [[Double]], stateCount: Int) -> [Double] {
-        let usable = residency.filter { $0.count == stateCount }
+        // Missing observations remain gaps in the timeline and contribute no histogram weight.
+        let usable = residency.filter { $0.count == stateCount && $0.allSatisfy(\.isFinite) }
         guard !usable.isEmpty, stateCount > 0 else { return [] }
         var sums = [Double](repeating: 0, count: stateCount)
         for sample in usable {
@@ -203,10 +204,9 @@ public struct PowerFreqModel: Sendable, Equatable {
         return Set((0..<barCount).filter { $0 % 4 == 0 }).union([barCount - 1])
     }
 
-    /// §14.1's card-2 footer. The buffer is `hz2`, so 120 samples is 60 s and 24 is 12 s.
-    /// Rounded rather than truncated so 23 samples reads `12 s`, not `11 s`.
+    /// A sample-count chart cannot promise a fixed duration after background sampling.
     static func spanFooter(sampleCount: Int) -> String {
-        "\(min(60, Int((Double(sampleCount) * 0.5).rounded()))) s"
+        "\(max(0, sampleCount)) samples"
     }
 
     // MARK: - Cards 1 and 2
@@ -220,11 +220,35 @@ public struct PowerFreqModel: Sendable, Equatable {
         let value = state == .live
             ? cluster.averageMegahertz.map { Format.frequency(megahertz: $0) } ?? Format.unknown
             : SummaryModel.placeholder(state)
-        return "\(cluster.label) · \(cluster.coreCount) cores  \(value)"
+        // A count the provider could not read is left out: `0 cores` is not a reading.
+        let cores = cluster.coreCount > 0
+            ? " · \(cluster.coreCount) \(Format.coreNoun(cluster.coreCount))" : ""
+        return "\(cluster.label)\(cores)  \(value)"
+    }
+
+    /// §14.1's two accents, generalized (§5.1.4): the slowest tier of a multi-tier chip takes
+    /// `accentGPU` and every other tier `accentClock`. A cluster's tier is the one whose
+    /// letter starts its label, which is how the provider labelled it. With no topology, or
+    /// a label no tier claims, the rule is the one 1.2 shipped: `E` is the second accent.
+    static func accentToken(label: String, topology: HardwareTopology?) -> String {
+        if let topology, let tier = topology.tiers.first(where: { isLabel(label, ofTier: $0.letter) }) {
+            return tier.level == topology.slowestTierLevel ? "accentGPU" : "accentClock"
+        }
+        return label.hasPrefix("E") ? "accentGPU" : "accentClock"
+    }
+
+    /// Whether `label` is one of a tier's cluster labels: the tier's letter alone, or the
+    /// letter and a cluster index (`P`, `P0`, `P1`). `PCPU` is not. That is a channel's own
+    /// name, shown when the channels could not be paired with tiers, and it takes the rule
+    /// 1.2 shipped: the kernel's `E` type is the slower one.
+    static func isLabel(_ label: String, ofTier letter: String) -> Bool {
+        guard !letter.isEmpty, label.hasPrefix(letter) else { return false }
+        return label.dropFirst(letter.count).allSatisfy(\.isNumber)
     }
 
     /// One `ClusterColumn` per entry of the live frame's `clusters`, in that array's order
-    /// (the provider already sorted it P0, P1, E).
+    /// (the provider already sorted it fastest tier first: P0, P1, E on the first reference
+    /// machine).
     static func projectColumns(_ frames: SummaryFrames) -> [ClusterColumn] {
         (frames.frequency.current?.clusters ?? []).map { cluster in
             // D-11: this column alone is unavailable when its table did not pair. The
@@ -232,7 +256,7 @@ public struct PowerFreqModel: Sendable, Equatable {
             let state: CardState = cluster.tableSource == nil
                 ? .unavailable(reason: "key not present") : .live
             let live = state == .live
-            let accent = cluster.label.hasPrefix("E") ? "accentGPU" : "accentClock"
+            let accent = accentToken(label: cluster.label, topology: frames.topology)
             // By name, never by index (§6.4's identity rule for the cluster buffers).
             let history = frames.clusterHistory.first { $0.name == cluster.name }
             let stateCount = cluster.states.count
@@ -307,7 +331,9 @@ public struct PowerFreqModel: Sendable, Equatable {
     /// §5.6.3 as amended for 1.1.2: the `uncertain` tag is lifted, the API is still private.
     static let powerTooltip = "Package power is read via a private, undocumented API. "
         + "Its unit was confirmed against `powermetrics` on 2026-09-21 (CPU and GPU, "
-        + "second by second); the app itself never runs `powermetrics` and never asks for root."
+        + "second by second). ANE and DRAM were not independently calibrated. "
+        + "The headline sums available channels, not whole-Mac or battery power; gaps are missing readings. "
+        + "The app itself never runs `powermetrics` and never asks for root."
 
     /// §14.1's card 3. `Format.power` produces `8.4 W`; the footer's own `W` appears once at
     /// the end, so each channel's value goes through a one-decimal helper rather than
@@ -337,10 +363,19 @@ public struct PowerFreqModel: Sendable, Equatable {
         // exactly one band, always, and looks right. Stalled holds the last value, which
         // `CardChrome.applyCardText` dims (§4.8).
         let total = channels.reduce(0) { $0 + ($1.current ?? 0) }
+        // §5.6.3: where the processor's share is an estimate, the total and that share
+        // carry the mark. The other channels were counted and carry none.
+        let estimated = sample?.cpuEstimateSource != nil
         let headline = (state == .live || state == .stalled) && sample != nil
-            ? Format.power(watts: total) : SummaryModel.placeholder(state)
+            ? Format.power(watts: total, estimated: estimated) : SummaryModel.placeholder(state)
         let footer = state == .live && sample != nil
-            ? channels.map { "\($0.name) \(wattsValue($0.current))" }.joined(separator: " · ") + " W"
+            ? channels.map { channel in
+                let power = channel.current.map { watts -> String in
+                    if channel.name == "ANE" { return Format.neuralPower(watts: watts) }
+                    return Format.power(watts: watts, estimated: estimated && channel.name == "CPU")
+                } ?? Format.unknown
+                return "\(channel.name) \(power)"
+            }.joined(separator: " · ")
             : ""
 
         // Cumulative in the values, exactly as `projectMemory` builds §4.5's. A channel
@@ -351,7 +386,10 @@ public struct PowerFreqModel: Sendable, Equatable {
         // tick late cannot mis-align the stack.
         var series: [SeriesDescriptor] = []
         var axis: ChartAxis?
-        let present = channels.filter { $0.current != nil }
+        // Keep measured history even if this channel disappeared in the latest update.
+        // A NaN marks an unavailable observation; arithmetic propagates it up the stack
+        // so a partial sum is never drawn as a measured total across the missing interval.
+        let present = channels.filter { $0.current != nil || $0.history.contains(where: \.isFinite) }
         let length = present.map(\.history.count).min() ?? 0
         if state == .live, length > 0 {
             var running = [Double](repeating: 0, count: length)

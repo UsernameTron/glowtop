@@ -288,6 +288,139 @@ if arguments.count >= 2, arguments[1] == "channels" {
     exit(0)
 }
 
+/// `power-sources`: §5.6.3's instrument. The raw `Energy Model` deltas, second by second,
+/// beside the power-management group's `Energy` histograms, so a counter that stands still
+/// and the histograms' reading of the same seconds can be laid side by side. It prints what
+/// IOReport returned, the estimate the provider would make of it, and the two plain means
+/// other monitors take; it decides nothing.
+private struct PowerSourcesHeaderJSON: Encodable {
+    let kind: String
+    let macOSVersion: String
+    /// The unit of every `Energy Model` channel a sample line can carry.
+    let energyUnits: [String: String]
+    /// `group/channel` to its states' names, in IOReport's order: the bins.
+    let histogramBins: [String: [String]]
+}
+
+private struct PowerSourcesSampleJSON: Encodable {
+    let kind: String
+    let index: Int
+    let seconds: Double
+    /// Raw deltas over `seconds`, in `energyUnits`' units: the channels §5.6.3 reads or
+    /// could read, and every other channel that moved (the per-core detail channels aside).
+    let energy: [String: Int64]
+    /// `group/channel` to the residency delta of each bin, in `histogramBins`' order.
+    let histograms: [String: [UInt64]]
+    /// §5.6.3's estimate for each histogram: mean power over the interval, by the cadence.
+    let histogramSampledWatts: [String: Double]
+    /// The two means over the readings there were, for comparison with other monitors.
+    let histogramMeanWatts: [String: Double]
+    let histogramMeanWattsFirstBinAsZero: [String: Double]
+    /// The sum of `histogramSampledWatts` over the CPU clusters' histograms.
+    let processorSampledWatts: Double?
+}
+
+if arguments.count >= 2, arguments[1] == "power-sources" {
+    if PrivateAPI.disabled {
+        emitState("unavailable", reason: PrivateAPI.disabledReason)
+        exit(1)
+    }
+    var sourceLimit = 10
+    if let flag = arguments.firstIndex(of: "--count"), arguments.count > flag + 1,
+       let value = Int(arguments[flag + 1]) {
+        sourceLimit = max(1, value)
+    }
+    guard let energy = IOReportSubscription(group: "Energy Model", subGroup: nil) else {
+        emitState("unavailable", reason: "IOReport subscription failed")
+        exit(1)
+    }
+
+    // The management groups that carry an `Energy` subgroup, from the full channel list, once.
+    var managementGroups: [String] = []
+    if let raw = IOReport.copyAll() {
+        for channel in IOReport.decodeChannels(raw)
+        where channel.subGroup == "Energy" && PowerHistogram.isManagementGroup(channel.group) {
+            if !managementGroups.contains(channel.group) { managementGroups.append(channel.group) }
+        }
+        IOReport.releaseRaw(raw)
+    }
+    var histogramSources: [(group: String, subscription: IOReportSubscription)] = []
+    for group in managementGroups.sorted() {
+        if let subscription = IOReportSubscription(group: group, subGroup: "Energy") {
+            histogramSources.append((group: group, subscription: subscription))
+        }
+    }
+
+    let alwaysShown: Set<String> = ["CPU Energy", "GPU Energy", "GPU", "GPU0", "ANE", "ANE0", "DRAM", "DRAM0"]
+
+    // The first call of each is its baseline.
+    _ = energy.sampleDelta()
+    for source in histogramSources { _ = source.subscription.sampleDelta() }
+
+    var printed = 0
+    var attempts = 0
+    var headerPrinted = false
+    while printed < sourceLimit, attempts < sourceLimit + 5 {
+        attempts += 1
+        Thread.sleep(forTimeInterval: 1.0)
+        guard case .value(let channels, let startedAt, let sampledAt) = energy.sampleDelta() else { continue }
+        let (wholeSeconds, attoseconds) = startedAt.duration(to: sampledAt).components
+        let seconds = Double(wholeSeconds) + Double(attoseconds) * 1e-18
+
+        var deltas: [String: Int64] = [:]
+        var units: [String: String] = [:]
+        for channel in channels where !channel.name.contains("DTL") {
+            units[channel.name] = channel.unit
+            if alwaysShown.contains(channel.name) || channel.value != 0 { deltas[channel.name] = channel.value }
+        }
+
+        var bins: [String: [String]] = [:]
+        var residencies: [String: [UInt64]] = [:]
+        var means: [String: Double] = [:]
+        var meansFirstBinAsZero: [String: Double] = [:]
+        var sampled: [String: Double] = [:]
+        var processor: Double?
+        for source in histogramSources {
+            guard case .value(let histograms, let histogramStart, let histogramEnd) = source.subscription.sampleDelta()
+            else { continue }
+            let (histogramWhole, histogramAtto) = histogramStart.duration(to: histogramEnd).components
+            let histogramSeconds = Double(histogramWhole) + Double(histogramAtto) * 1e-18
+            for channel in histograms where !channel.states.isEmpty {
+                let key = "\(source.group)/\(channel.name)"
+                bins[key] = channel.states.map(\.name)
+                residencies[key] = channel.states.map(\.residency)
+                if let mean = PowerHistogram.meanWatts(states: channel.states, firstBinAsZero: false) { means[key] = mean }
+                if let mean = PowerHistogram.meanWatts(states: channel.states, firstBinAsZero: true) {
+                    meansFirstBinAsZero[key] = mean
+                }
+                if let estimate = PowerHistogram.sampledWatts(states: channel.states, seconds: histogramSeconds) {
+                    sampled[key] = estimate.watts
+                    if PowerHistogram.isClusterChannel(name: channel.name) { processor = (processor ?? 0) + estimate.watts }
+                }
+            }
+        }
+
+        if !headerPrinted {
+            headerPrinted = true
+            emit(PowerSourcesHeaderJSON(
+                kind: "header", macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+                energyUnits: units, histogramBins: bins
+            ))
+        }
+        emit(PowerSourcesSampleJSON(
+            kind: "sample", index: printed, seconds: seconds, energy: deltas, histograms: residencies,
+            histogramSampledWatts: sampled, histogramMeanWatts: means,
+            histogramMeanWattsFirstBinAsZero: meansFirstBinAsZero, processorSampledWatts: processor
+        ))
+        printed += 1
+    }
+    if printed == 0 {
+        emitState("unavailable", reason: "no energy sample in \(attempts) attempts")
+        exit(1)
+    }
+    exit(0)
+}
+
 /// One flat JSON object, every §9.2 row, so §13.6's new rows are cross-checkable from a
 /// terminal (`sysctl`, `sw_vers`) rather than only from a window. Field names are picked to
 /// read close to §9.2's own row names.
@@ -732,9 +865,147 @@ if arguments.count >= 2, arguments[1] == "job" {
     exit(0)
 }
 
+// MARK: - §5.1.4, §5.11, §5.6.8, §5.3.5, §5.4.5: the hardware-recon readers
+//
+// None of the four is a `ProviderID`: `topology` is static, and `fans`, `gpumem` and
+// `devices` are readers with no ring buffer of their own. Each is a string compare beside
+// `connections`, parsing its own `--count` (the global `limit` is not yet in scope here).
+
+/// What §5.1.4 read and what it concluded, side by side, so a wrong conclusion can be told
+/// apart from a wrong reading.
+private struct TopologyJSON: Encodable {
+    let topology: HardwareTopology
+    let levels: [HardwareTopology.Level]
+    let deviceTreeCPUs: [HardwareTopology.DeviceTreeCPU]
+}
+
+if arguments.count >= 2, arguments[1] == "topology" {
+    emit(TopologyJSON(
+        topology: HardwareTopology.read(),
+        levels: HardwareTopology.readLevels(),
+        deviceTreeCPUs: HardwareTopology.readDeviceTreeCPUs()
+    ))
+    exit(0)
+}
+
+if arguments.count >= 2, arguments[1] == "fans" {
+    var fanLimit = 1
+    if let flag = arguments.firstIndex(of: "--count"), arguments.count > flag + 1,
+       let value = Int(arguments[flag + 1]) {
+        fanLimit = max(1, value)
+    }
+    var reader = FanReader()
+    for index in 0..<fanLimit {
+        switch reader.sample() {
+        case .value(let sample, _):
+            emit(sample)
+        case .warming:
+            // Never reached: the reader has no delta state.
+            emitState("warming")
+        case .unavailable(let reason):
+            emitState("unavailable", reason: reason)
+            exit(1)
+        }
+        if index + 1 < fanLimit { Thread.sleep(forTimeInterval: 1.0) }
+    }
+    exit(0)
+}
+
+/// `gpumem --keys`: every numeric key the registry dictionary carries, so §5.6.8's two key
+/// names are checked against the machine rather than remembered.
+private struct GPUMemoryKeysJSON: Encodable {
+    let statisticsKeys: [String]
+    let metalLimitBytes: UInt64?
+    let wiredLimitMegabytes: Int?
+}
+
+if arguments.count >= 2, arguments[1] == "gpumem" {
+    if PrivateAPI.disabled {
+        emitState("unavailable", reason: PrivateAPI.disabledReason)
+        exit(1)
+    }
+    if arguments.contains("--keys") {
+        emit(GPUMemoryKeysJSON(
+            statisticsKeys: (GPUMemoryReader.readStatistics() ?? [:]).keys.sorted(),
+            metalLimitBytes: GPUMemoryReader.metalLimitBytes,
+            wiredLimitMegabytes: Sysctl.integer("iogpu.wired_limit_mb")
+        ))
+        exit(0)
+    }
+    var gpuMemoryLimit = 1
+    if let flag = arguments.firstIndex(of: "--count"), arguments.count > flag + 1,
+       let value = Int(arguments[flag + 1]) {
+        gpuMemoryLimit = max(1, value)
+    }
+    for index in 0..<gpuMemoryLimit {
+        switch GPUMemoryReader.sample() {
+        case .value(let sample, _):
+            emit(sample)
+        case .warming:
+            // Never reached: one registry read, no delta.
+            emitState("warming")
+        case .unavailable(let reason):
+            emitState("unavailable", reason: reason)
+            exit(1)
+        }
+        if index + 1 < gpuMemoryLimit { Thread.sleep(forTimeInterval: 1.0) }
+    }
+    exit(0)
+}
+
+/// One interval of §5.3.5 and §5.4.5 together: the raw counters each rate was computed from
+/// sit beside the rate, so `iostat` and `netstat -ib` can be laid against either.
+private struct DevicesJSON: Encodable {
+    let disks: [StorageDevice]
+    let diskRates: [StorageDeviceRate]
+    let diskReadFailed: Bool
+    let interfaces: [NetworkInterface]
+    let interfaceRates: [NetworkInterfaceRate]
+    let interfaceReadFailed: Bool
+    let intervalSeconds: Double
+}
+
+if arguments.count >= 2, arguments[1] == "devices" {
+    var deviceLimit = 1
+    if let flag = arguments.firstIndex(of: "--count"), arguments.count > flag + 1,
+       let value = Int(arguments[flag + 1]) {
+        deviceLimit = max(1, value)
+    }
+    let identities = NetworkInterfaceReader.readIdentities()
+    var previousDisks = StorageDeviceReader.readDevices()
+    var previousInterfaces = NetworkInterfaceReader.readInterfaces()
+    var previousAt = ContinuousClock().now
+    for _ in 0..<deviceLimit {
+        Thread.sleep(forTimeInterval: 1.0)
+        let disks = StorageDeviceReader.readDevices()
+        let interfaces = NetworkInterfaceReader.readInterfaces()
+        let now = ContinuousClock().now
+        let (wholeSeconds, attoseconds) = previousAt.duration(to: now).components
+        let seconds = Double(wholeSeconds) + Double(attoseconds) * 1e-18
+        emit(DevicesJSON(
+            disks: disks ?? [],
+            diskRates: StorageDeviceReader.rates(previous: previousDisks ?? [], current: disks ?? [], seconds: seconds),
+            diskReadFailed: disks == nil,
+            interfaces: interfaces ?? [],
+            interfaceRates: NetworkInterfaceReader.rates(
+                previous: previousInterfaces ?? [], current: interfaces ?? [], seconds: seconds,
+                identities: identities
+            ),
+            interfaceReadFailed: interfaces == nil,
+            intervalSeconds: seconds
+        ))
+        previousDisks = disks
+        previousInterfaces = interfaces
+        previousAt = now
+    }
+    exit(0)
+}
+
 guard arguments.count >= 2, let provider = ProviderID(rawValue: arguments[1]) else {
     let names = ProviderID.allCases.map(\.rawValue).joined(separator: ", ")
-    FileHandle.standardError.write(Data("usage: glowtop-probe <channels, \(names)> [--count N]\n".utf8))
+    FileHandle.standardError.write(Data(
+        "usage: glowtop-probe <channels, power-sources, topology, fans, gpumem, devices, \(names)> [--count N]\n".utf8
+    ))
     exit(2)
 }
 

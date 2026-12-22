@@ -9,7 +9,8 @@ swift build                    # debug build, must be warning-free
 swift build -c release         # release build
 swift run glowtop-probe cpu    # CLI smoke: JSON lines, 10/s, until Ctrl-C
 swift run GlowTopApp           # launch the app window
-swift test                     # unit tests
+scripts/test-local.sh          # complete unit suite (Apple Swift Testing)
+scripts/hardware-recon.sh      # read-only hardware report for a new reference Mac (SPEC §14.12); run on the Mac
 ```
 
 Packaging and distribution (shipped 2026-09-08):
@@ -52,7 +53,7 @@ Every provider ships a `glowtop-probe` subcommand whose numbers are cross-checke
 - Confirm with the maintainer before any write action against the OS (process kill, `launchctl`, file writes outside the repo).
 - No root, no `sudo`. The app never calls `powermetrics`. The one permitted use is `scripts/power-baseline.sh` as a measurement instrument (SPEC §13.1.8), run by the maintainer under `sudo` — never by a session.
 - No network access anywhere in the app — shipping gate 7 (SPEC §13.7) re-checks it every release (`lsof -nP -i -a -p <pid>` empty over ten minutes).
-- Private APIs (IOReport, IOHIDEventSystem via IOKit) are read-only and wrapped so failure returns `.unavailable`.
+- Private APIs (IOReport, IOHIDEventSystem via IOKit, and the SMC user client for fan speeds, SPEC §5.11) are read-only and wrapped so failure returns `.unavailable`.
 
 ## Planning
 

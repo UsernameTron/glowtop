@@ -20,6 +20,7 @@
 #        STEP   (s after each pane switch, default 10)
 #        WINDOW (s after the walk before the scored reading, default 20)
 #        OUT    (output dir)
+#        SCREEN (index into the app's screen list, default 0; fixed at 0 until 2026-12-22)
 #
 #   scripts/rss-profile.sh 3 1440x900:1 1100x732:1 1440x900:1-3-4-5-6-7-C-1
 #
@@ -42,6 +43,7 @@ SETTLE=${SETTLE:-20}
 STEP=${STEP:-10}
 WINDOW=${WINDOW:-20}
 OUT=${OUT:-rss-profile-$(date +%Y%m%d-%H%M%S)}
+SCREEN=${SCREEN:-0}
 mkdir -p "$OUT"
 
 # ---------------------------------------------------------------------------
@@ -208,7 +210,7 @@ reading() {
     local tag="${arm//:/-}-r$round"
     local launched pid sig got want elapsed step_start i step prev_sig=""
 
-    GLOWTOP_SCREEN=0 GLOWTOP_WINDOW_SIZE="$geom_want" GLOWTOP_LOG_GEOM=1 "$APP" > "$log" 2>&1 &
+    GLOWTOP_SCREEN=$SCREEN GLOWTOP_WINDOW_SIZE="$geom_want" GLOWTOP_LOG_GEOM=1 "$APP" > "$log" 2>&1 &
     pid=$!
     launched=$(date +%s)
     # applyMeasurementHooks sets the frame at +2 s; 4 s is that plus slack, and the window has

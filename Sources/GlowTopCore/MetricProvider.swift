@@ -47,6 +47,37 @@ public enum Snapshot<Payload: Sendable>: Sendable {
     }
 }
 
+/// A real observation or a documented gap, never a missing reading replaced by zero.
+/// `observedAt` is the measurement timestamp for values and the attempted-read time for gaps.
+public struct TimestampedObservation<Value: Sendable>: Sendable {
+    public let observedAt: ContinuousClock.Instant
+    public let value: Value?
+    public let state: MetricState
+
+    public init(observedAt: ContinuousClock.Instant, value: Value?, state: MetricState) {
+        self.observedAt = observedAt
+        self.value = state == .live ? value : nil
+        self.state = state
+    }
+
+    public init(_ snapshot: Snapshot<Value>, attemptedAt: ContinuousClock.Instant) {
+        switch snapshot {
+        case .value(let value, let timestamp):
+            self.init(observedAt: timestamp, value: value, state: .live)
+        case .warming:
+            self.init(observedAt: attemptedAt, value: nil, state: .warming)
+        case .unavailable(let reason):
+            self.init(observedAt: attemptedAt, value: nil, state: .unavailable(reason: reason))
+        }
+    }
+
+    public func map<Mapped: Sendable>(_ transform: (Value) -> Mapped) -> TimestampedObservation<Mapped> {
+        .init(observedAt: observedAt, value: value.map(transform), state: state)
+    }
+}
+
+extension TimestampedObservation: Equatable where Value: Equatable {}
+
 /// SPEC.md §5.0.1. Providers hold their own delta state and are used from exactly one
 /// actor, so they need no internal locking.
 public protocol MetricProvider: Sendable {
@@ -75,13 +106,24 @@ public enum SampleInterval {
 
     public static func classify(
         from previous: ContinuousClock.Instant,
-        to now: ContinuousClock.Instant
+        to now: ContinuousClock.Instant,
+        effectiveInterval: Duration = .zero
     ) -> Verdict {
         let elapsed = previous.duration(to: now)
         if elapsed < minimum { return .toosoon }
-        if elapsed > staleAfter { return .stale }
+        if elapsed > maximumDeltaInterval(effectiveInterval) { return .stale }
         let (seconds, attoseconds) = elapsed.components
         return .usable(seconds: Double(seconds) + Double(attoseconds) * 1e-18)
+    }
+
+    /// Occluded energy samples arrive every ten seconds. The maximum valid delta must
+    /// describe that schedule rather than treating every one as a sleep interruption.
+    public static func maximumDeltaInterval(_ effectiveInterval: Duration) -> Duration {
+        max(staleAfter, effectiveInterval * 2)
+    }
+
+    public static func staleInterval(_ effectiveInterval: Duration) -> Duration {
+        max(.seconds(2), effectiveInterval * 2)
     }
 }
 

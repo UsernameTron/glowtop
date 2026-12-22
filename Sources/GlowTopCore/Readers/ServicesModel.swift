@@ -76,6 +76,8 @@ public enum ServicesModel {
         // ambiguity it exists for, and counting the raw strings would let both match.
         let programCounts = jobs.reduce(into: [String: Int]()) { $0[resolved($1.program), default: 0] += 1 }
 
+        // §5.5.6: the same figure the Processes pane's Memory column shows.
+        let measure = ProcessMemory.measure(processes)
         let rows = jobs.map { job -> ServiceRow in
             let resolvedProgram = resolved(job.program)
             let matched = programCounts[resolvedProgram] == 1 ? byPath[resolvedProgram] : nil
@@ -84,7 +86,7 @@ public enum ServicesModel {
                 label: job.label, type: job.type, program: job.program, path: job.path,
                 status: status, pid: matched?.pid,
                 cpuText: matched?.cpuPercent.map { Format.percent(points: $0) } ?? Format.unknown,
-                memoryText: matched.map { Format.bytes($0.residentBytes) } ?? Format.unknown
+                memoryText: matched.map { ProcessMemory.text($0, measure: measure) } ?? Format.unknown
             )
         }
         return sortStatusThenLabel(rows)

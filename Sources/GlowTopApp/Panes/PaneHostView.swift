@@ -50,6 +50,10 @@ final class PaneHostView: NSView {
             self, selector: #selector(occlusionChanged(_:)),
             name: NSWindow.didChangeOcclusionStateNotification, object: nil
         )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(systemDidWake),
+            name: NSWorkspace.didWakeNotification, object: nil
+        )
 
         // §6.3. The store runs for the app's lifetime and is started by the one object that
         // owns it — not as a side effect of `SummaryPaneController` being constructed, which
@@ -80,6 +84,12 @@ final class PaneHostView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unused") }
+
+    /// Even a short sleep must not turn a counter delta into a claim about current work.
+    @objc private func systemDidWake() {
+        guard !state.paused else { return }
+        Task { await store.forceSample() }
+    }
 
     /// Waves 2-4 replace each non-Summary case as that pane's controller lands (2.3, 3.2,
     /// 4.1, 4.2, 4.3 each modify this factory). Until then, switching to one of those five

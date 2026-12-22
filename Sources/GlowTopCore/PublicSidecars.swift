@@ -22,11 +22,16 @@ public struct PowerSourceInfo: Sendable, Codable, Equatable {
     /// Amperage x voltage, watts, **on battery only** -- §5.6.3's locked decision: package
     /// power must sit under this. `nil` on AC, where IOKit reports no whole-system draw.
     public let wholeSystemWatts: Double?
+    /// `false` on a Mac that reports no power source of its own (a desktop with no UPS):
+    /// the type then comes from `IOPSGetProvidingPowerSourceType`, and nothing may be said
+    /// about charge or time remaining.
+    public let hasBattery: Bool
 
     public init(
         type: String, chargePercent: Double?, timeToEmptyMinutes: Int?,
-        cycleCount: Int?, wholeSystemWatts: Double?
+        cycleCount: Int?, wholeSystemWatts: Double?, hasBattery: Bool = true
     ) {
+        self.hasBattery = hasBattery
         self.type = type
         self.chargePercent = chargePercent
         self.timeToEmptyMinutes = timeToEmptyMinutes
@@ -40,11 +45,12 @@ public struct PowerSourceInfo: Sendable, Codable, Equatable {
 public enum PowerSource {
     public static func current() -> PowerSourceInfo? {
         guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else { return nil }
-        guard let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef],
-              let ps = list.first
-        else { return nil }
-        guard let description = IOPSGetPowerSourceDescription(blob, ps)?.takeUnretainedValue() as? [String: Any]
-        else { return nil }
+        let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] ?? []
+        // A desktop lists no power source at all. What feeds the machine is still a public
+        // answer, so the footer says "AC Power" there instead of going dark (§5.7.2).
+        guard let ps = list.first,
+              let description = IOPSGetPowerSourceDescription(blob, ps)?.takeUnretainedValue() as? [String: Any]
+        else { return providing(blob) }
 
         let type = description[kIOPSPowerSourceStateKey] as? String ?? kIOPSACPowerValue
         let current = (description[kIOPSCurrentCapacityKey] as? NSNumber)?.doubleValue
@@ -67,6 +73,21 @@ public enum PowerSource {
         )
     }
 
+    /// §5.7.2's fallback for a Mac with no battery and no UPS.
+    private static func providing(_ blob: CFTypeRef) -> PowerSourceInfo? {
+        guard let unmanaged = IOPSGetProvidingPowerSourceType(blob) else { return nil }
+        return batteryless(providingType: unmanaged.takeUnretainedValue() as String)
+    }
+
+    /// Pure: the reading for a Mac that lists no power source. An empty type is no reading.
+    static func batteryless(providingType: String) -> PowerSourceInfo? {
+        guard !providingType.isEmpty else { return nil }
+        return PowerSourceInfo(
+            type: providingType, chargePercent: nil, timeToEmptyMinutes: nil,
+            cycleCount: nil, wholeSystemWatts: nil, hasBattery: false
+        )
+    }
+
     /// `AppleSmartBattery`'s `CycleCount` -- a second, unrelated public IOKit registry read.
     /// Matched service released on every path out (`DiskProvider.readCounters()`'s pattern).
     private static func readCycleCount() -> Int? {
@@ -85,7 +106,7 @@ public enum PowerSource {
 /// shows a real pressure state when every raw sensor is unreadable, including under the
 /// blackout.
 public enum ThermalPressure: Sendable, Codable, Equatable {
-    case nominal, fair, serious, critical
+    case nominal, fair, serious, critical, unknown
 
     public static func current() -> ThermalPressure {
         switch ProcessInfo.processInfo.thermalState {
@@ -93,7 +114,7 @@ public enum ThermalPressure: Sendable, Codable, Equatable {
         case .fair: return .fair
         case .serious: return .serious
         case .critical: return .critical
-        @unknown default: return .nominal
+        @unknown default: return .unknown
         }
     }
 
@@ -104,6 +125,7 @@ public enum ThermalPressure: Sendable, Codable, Equatable {
         case .fair: return "Fair thermal pressure"
         case .serious: return "Serious thermal pressure"
         case .critical: return "Critical thermal pressure"
+        case .unknown: return "Thermal pressure unavailable"
         }
     }
 
@@ -114,6 +136,7 @@ public enum ThermalPressure: Sendable, Codable, Equatable {
         case .fair: return "warning"
         case .serious: return "accentThermal"
         case .critical: return "critical"
+        case .unknown: return "textSecondary"
         }
     }
 }

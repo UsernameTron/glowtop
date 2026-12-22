@@ -67,18 +67,26 @@ public struct CardModel: Sendable, Equatable {
     /// present -- both driven from one expression at the call site so a chart cannot end up
     /// with an axis and no line, or a line with no axis.
     public let rightAxis: ChartAxis?
-    /// §4.10: Simple mode's one-word judgement. Always `nil` in Technical, and `nil` in Simple
-    /// for any card that is not live -- a verdict on a reading that does not exist would be
-    /// §4.8's violation in a friendlier font.
+    /// §4.11: shared plain-language assessment. Missing/stale states carry availability
+    /// wording rather than a healthy judgement. Memory uses this in both modes.
     public let verdict: Verdict?
-    /// §4.10: Simple mode's hover sentence; empty in Technical.
+    /// Shared explanation; technical cards can expose the same interpretation.
     public let explanation: String
+    /// §4.11: selectable text in a keyboard-accessible Details popover.
+    public let details: String
+    public let pressureHistory: [MemoryPressurePoint]
+    public let pressureHistoryEndAt: ContinuousClock.Instant?
 
     public init(
         title: String, headline: String, footer: String, colorToken: String,
         state: CardState, series: [SeriesDescriptor] = [], axis: ChartAxis? = nil,
-        rightAxis: ChartAxis? = nil, verdict: Verdict? = nil, explanation: String = ""
+        rightAxis: ChartAxis? = nil, verdict: Verdict? = nil, explanation: String = "",
+        details: String = "", pressureHistory: [MemoryPressurePoint] = [],
+        pressureHistoryEndAt: ContinuousClock.Instant? = nil
     ) {
+        self.details = details
+        self.pressureHistory = pressureHistory
+        self.pressureHistoryEndAt = pressureHistoryEndAt
         self.verdict = verdict
         self.explanation = explanation
         self.title = title
@@ -113,15 +121,18 @@ public struct ProcessRowModel: Sendable, Equatable {
 
 /// §4.7's status bar.
 public struct StatusModel: Sendable, Equatable {
-    /// The whole leading string, e.g. `Native providers healthy · 1138 processes · Generation 4218`.
+    /// The whole leading string, e.g. `Readings are current · 1138 processes · Generation 4218`.
     public let leading: String
     /// The health phrase alone, which is the part that carries a colour.
     public let phrase: String
     public let phraseToken: String
     /// One line per unavailable provider, naming it and its §5.0.5 reason.
     public let tooltip: String
+    public let nextStep: String
 
-    public init(leading: String, phrase: String, phraseToken: String, tooltip: String) {
+    public init(leading: String, phrase: String, phraseToken: String, tooltip: String,
+                nextStep: String = "") {
+        self.nextStep = nextStep
         self.leading = leading
         self.phrase = phrase
         self.phraseToken = phraseToken
@@ -133,12 +144,16 @@ public struct SummaryModel: Sendable, Equatable {
     /// §4.3.1, in order: CPU, Clock, Temp, GPU.
     public let meters: [MeterModel]
     public let cpuOverview: CardModel
-    /// §4.3.2's strip, one per logical core.
+    /// §4.3.2's strip, one per logical core, in kernel index order.
     public let perCore: [MeterModel]
+    /// §5.1.4: how those cores are captioned, grouped and ordered on this machine.
+    public let coreLayout: CoreLayout
     public let processes: CardModel
     public let processRows: [ProcessRowModel]
     public let memory: CardModel
     public let memoryMeter: MeterModel
+    /// The Summary memory card's values and process context, independent of chart history.
+    public let memoryInsights: MemoryInsightsModel?
     /// §4.6's six, in order: Disks, Network, Energy, GPU 0, NPU 0, Thermals.
     public let tiles: [CardModel]
     public let status: StatusModel
@@ -146,15 +161,18 @@ public struct SummaryModel: Sendable, Equatable {
     public init(
         meters: [MeterModel], cpuOverview: CardModel, perCore: [MeterModel],
         processes: CardModel, processRows: [ProcessRowModel], memory: CardModel,
-        memoryMeter: MeterModel, tiles: [CardModel], status: StatusModel
+        memoryMeter: MeterModel, tiles: [CardModel], status: StatusModel,
+        memoryInsights: MemoryInsightsModel? = nil, coreLayout: CoreLayout? = nil
     ) {
         self.meters = meters
         self.cpuOverview = cpuOverview
         self.perCore = perCore
+        self.coreLayout = coreLayout ?? CoreLayout(captions: perCore.map(\.caption))
         self.processes = processes
         self.processRows = processRows
         self.memory = memory
         self.memoryMeter = memoryMeter
+        self.memoryInsights = memoryInsights
         self.tiles = tiles
         self.status = status
     }
@@ -202,8 +220,7 @@ extension SummaryModel {
                 label: thermalState == .live ? Format.temperature(celsius: thermal?.maxCelsius ?? 0)
                     : placeholder(thermalState),
                 caption: "TEMP",
-                colorToken: thermalState == .live && (thermal?.maxCelsius ?? 0) > 100
-                    ? "critical" : "accentThermal",
+                colorToken: "accentThermal",
                 state: thermalState
             ),
             MeterModel(
@@ -248,10 +265,15 @@ extension SummaryModel {
             rightAxis: cpuRightAxis
         )
 
+        // §5.1.4: captions come from the machine's own topology, never from an index
+        // compared against a count.
+        let coreLayout = CoreLayout(topology: topology(for: frames), coreCount: cpu?.perCore.count ?? 0,
+                                    mode: .technical)
         let perCore: [MeterModel] = (cpu?.perCore ?? []).enumerated().map { index, value in
             MeterModel(
-                fraction: cpuState == .live ? value : nil, label: "",
-                caption: index < (cpu?.performanceCores ?? 0) ? "P" : "E",
+                fraction: cpuState == .live ? value : nil,
+                label: cpuState == .live ? Format.percent(fraction: value) : placeholder(cpuState),
+                caption: coreLayout.captions[index],
                 colorToken: "accentCPU", state: cpuState
             )
         }
@@ -264,8 +286,20 @@ extension SummaryModel {
         return SummaryModel(
             meters: meters, cpuOverview: cpuOverview, perCore: perCore,
             processes: processes, processRows: processRows, memory: memoryCard,
-            memoryMeter: memoryMeter, tiles: tiles, status: status
+            memoryMeter: memoryMeter, tiles: tiles, status: status,
+            memoryInsights: MemoryInsightsModel.project(frames), coreLayout: coreLayout
         )
+    }
+
+    /// The topology that describes these frames' CPU sample: the machine's own when it
+    /// accompanies the frames and counts the same cores, otherwise the pre-M04 reading of
+    /// the sample's two counts (§5.1.4). A topology is never applied to a sample it does
+    /// not describe.
+    static func topology(for frames: SummaryFrames) -> HardwareTopology {
+        let cpu = frames.cpu.current
+        let count = cpu?.perCore.count ?? 0
+        return frames.topology?.describing(coreCount: count)
+            ?? HardwareTopology.legacy(logicalCores: count, performanceCores: cpu?.performanceCores ?? 0)
     }
 
     /// §4.8's headline column: `···` warming, `—` unavailable. Never `0`.
@@ -286,6 +320,8 @@ extension SummaryModel {
         // covers 60 % of the machine — the defect phase-02 already paid for once.
         let headline = sample.map { "\(Format.count($0.totalCount)) total" } ?? placeholder(state)
 
+        // §5.5.6: the same figure the Processes pane's Memory column shows.
+        let processMeasure = ProcessMemory.measure(sample?.rows ?? [])
         let rows = (sample?.rows.prefix(12) ?? []).map { row in
             ProcessRowModel(
                 pid: row.pid,
@@ -295,7 +331,7 @@ extension SummaryModel {
                 // §4.3.3's GPU column. Per-process GPU is phase-03.1's research item; until
                 // there is a source it reads `—` rather than 0.0 %.
                 gpu: row.gpuPercent.map { Format.percent(points: $0) } ?? Format.unknown,
-                memory: Format.bytes(row.residentBytes)
+                memory: ProcessMemory.text(row, measure: processMeasure)
             )
         }
 
@@ -313,24 +349,19 @@ extension SummaryModel {
         let sample = frames.memory.current
         let fraction = sample.flatMap { $0.total > 0 ? Double($0.resident) / Double($0.total) : nil }
 
-        let headline: String
-        let footer: String
-        if state == .live, let sample {
-            // §5.2.3: the word is "resident", never "used".
-            headline = "\(Format.bytes(sample.resident)) resident / \(Format.bytes(sample.total))"
-            footer = "Reclaimable \(Format.bytes(sample.reclaimable)) · "
-                + "Free \(Format.bytes(sample.free)) · Swap \(Format.bytes(sample.swapUsed))"
-        } else {
-            headline = placeholder(state)
-            footer = ""
-        }
+        let interpretation = MemoryInterpretation(sample: sample, frameState: frames.memory.state)
+        let headline = interpretation.headline
+        let footer = state == .live ? sample.map {
+            "Allocated \(Format.bytes($0.resident)) of \(Format.bytes($0.total)) · Compressed \(Format.bytes($0.compressed)) · Swap \($0.swapUsed.map(Format.bytes) ?? "Unavailable")"
+        } ?? "" : interpretation.explanation
 
         // §4.5's four layers, emitted **cumulative**. Stacking is a property of the values,
         // not of the renderer: the renderer fills the band between adjacent paths without
         // knowing what stacking is. Raw values would overlap, so the visible ceiling would be
         // max(layer) rather than sum(layers) and the machine would look far emptier than it
         // is — while looking like a tidy chart.
-        let history = frames.memoryHistory
+        let history: [MemorySample?] = frames.memoryObservations.isEmpty
+            ? frames.memoryHistory.map(Optional.some) : frames.memoryObservations.map(\.value)
         let axis = ChartAxis(min: 0, max: Double(sample?.total ?? 1))
         let layers: [(token: String, opacity: Double, value: (MemorySample) -> UInt64)] = [
             ("accentMemory", 0.90, { $0.wired }),
@@ -343,7 +374,7 @@ extension SummaryModel {
         if state == .live, !history.isEmpty {
             series = layers.map { layer in
                 SeriesDescriptor(
-                    values: history.map { Double(layer.value($0)) }, axis: axis,
+                    values: history.map { $0.map { Double(layer.value($0)) } ?? .nan }, axis: axis,
                     colorToken: layer.token, opacity: layer.opacity, lineWidth: 0,
                     fill: .solid(opacity: layer.opacity), capacity: 600
                 )
@@ -351,15 +382,22 @@ extension SummaryModel {
             // §4.5: swap is not stacked. It is an event worth noticing, not a fraction to
             // blend in, so it is a 1 pt line on the same axis drawn above the fills.
             series.append(SeriesDescriptor(
-                values: history.map { Double($0.swapUsed) }, axis: axis,
-                colorToken: "critical", lineWidth: 1.0, capacity: 600
+                values: history.map { $0?.swapUsed.map { Double($0) } ?? .nan }, axis: axis,
+                colorToken: "textSecondary", lineWidth: 1.0, dash: [3, 2], capacity: 600
             ))
         }
 
         return (
-            CardModel(title: "MEMORY UTILIZATION", headline: headline, footer: footer,
-                      colorToken: "accentMemory", state: state, series: series, axis: axis),
-            MeterModel(fraction: state == .live ? fraction : nil, label: "", caption: "",
+            CardModel(title: "MEMORY ALLOCATION", headline: headline, footer: footer,
+                      colorToken: "accentMemory", state: state, series: series, axis: axis,
+                      verdict: interpretation.verdict, explanation: interpretation.explanation,
+                      details: ([interpretation.details(sample: sample, sampledAt: frames.memory.sampledAt,
+                                                        now: frames.capturedAt)]
+                                + MemoryInsightsModel.depthLines(memory: sample, processes: frames.processes.current))
+                          .joined(separator: "\n\n"),
+                      pressureHistory: MemoryInterpretation.history(frames.memoryObservations),
+                      pressureHistoryEndAt: frames.capturedAt),
+            MeterModel(fraction: state == .live ? fraction : nil, label: "", caption: "Allocation",
                        colorToken: "accentMemory", state: state)
         )
     }
@@ -378,10 +416,12 @@ extension SummaryModel {
         // rather than a missing one, so the footer names the device count instead.
         let diskState = CardState(frames.disk.state)
         let disk = frames.disk.current
-        let diskSeries: [SeriesDescriptor] = diskState == .live && !frames.diskHistory.isEmpty ? [
-            SeriesDescriptor(values: frames.diskHistory.map(\.readBytesPerSecond), axis: .percent,
+        let diskHistory: [DiskSample?] = frames.diskSampleObservations.isEmpty
+            ? frames.diskHistory.map(Optional.some) : frames.diskSampleObservations.map(\.value)
+        let diskSeries: [SeriesDescriptor] = diskState == .live && !diskHistory.isEmpty ? [
+            SeriesDescriptor(values: diskHistory.map { $0?.readBytesPerSecond ?? .nan }, axis: .percent,
                              colorToken: "accentDisk", lineWidth: 1.5, capacity: 240),
-            SeriesDescriptor(values: frames.diskHistory.map(\.writeBytesPerSecond), axis: .percent,
+            SeriesDescriptor(values: diskHistory.map { $0?.writeBytesPerSecond ?? .nan }, axis: .percent,
                              colorToken: "accentDisk", opacity: 0.6, lineWidth: 1.5,
                              dash: [3, 2], capacity: 240),
         ] : []
@@ -395,15 +435,18 @@ extension SummaryModel {
                 ? "\(disk!.deviceCount) devices · \(Format.percent(points: disk!.busyPercent)) busy"
                 : "",
             colorToken: "accentDisk", state: diskState,
-            series: diskSeries.map { rescaled($0, to: diskAxis) }, axis: diskAxis
+            series: diskSeries.map { rescaled($0, to: diskAxis) }, axis: diskAxis,
+            details: storageDetails(frames)
         )
 
         let networkState = CardState(frames.network.state)
         let network = frames.network.current
-        let networkSeries: [SeriesDescriptor] = networkState == .live && !frames.networkHistory.isEmpty ? [
-            SeriesDescriptor(values: frames.networkHistory.map(\.bytesInPerSecond), axis: .percent,
+        let networkHistory: [NetworkSample?] = frames.networkObservations.isEmpty
+            ? frames.networkHistory.map(Optional.some) : frames.networkObservations.map(\.value)
+        let networkSeries: [SeriesDescriptor] = networkState == .live && !networkHistory.isEmpty ? [
+            SeriesDescriptor(values: networkHistory.map { $0?.bytesInPerSecond ?? .nan }, axis: .percent,
                              colorToken: "accentNetwork", lineWidth: 1.5, capacity: 240),
-            SeriesDescriptor(values: frames.networkHistory.map(\.bytesOutPerSecond), axis: .percent,
+            SeriesDescriptor(values: networkHistory.map { $0?.bytesOutPerSecond ?? .nan }, axis: .percent,
                              colorToken: "accentNetwork", opacity: 0.6, lineWidth: 1.5,
                              dash: [3, 2], capacity: 240),
         ] : []
@@ -414,10 +457,11 @@ extension SummaryModel {
                 ? pairedRate("R", network!.bytesInPerSecond, "S", network!.bytesOutPerSecond)
                 : placeholder(networkState),
             footer: networkState == .live && network != nil
-                ? "\(network!.primaryInterface) · \(network!.primaryAddress ?? Format.unknown)"
+                ? networkFooter(network!, interfaces: frames.detail.networkInterfaces)
                 : "",
             colorToken: "accentNetwork", state: networkState,
-            series: networkSeries.map { rescaled($0, to: networkAxis) }, axis: networkAxis
+            series: networkSeries.map { rescaled($0, to: networkAxis) }, axis: networkAxis,
+            details: networkDetails(frames)
         )
 
         // §5.6-5.9, phase-03.1.
@@ -435,10 +479,15 @@ extension SummaryModel {
         let energyAxis = ChartSeries.autoScale(energyRawSeries, floor: 1)
         let energyTile = CardModel(
             title: "ENERGY",
-            headline: energyState == .live ? Format.power(watts: energy?.watts ?? 0) : placeholder(energyState),
-            footer: "\(thermalPressureShortLabel(frames.thermalPressure)) · \(frames.powerSource?.type ?? Format.unknown)",
+            headline: energyState == .live
+                ? Format.power(watts: energy?.watts ?? 0, estimated: energy?.cpuEstimateSource != nil)
+                : placeholder(energyState),
+            footer: "\(frames.thermalPressureState == .live ? thermalPressureShortLabel(frames.thermalPressure) : "Cooling status unavailable") · \(frames.powerSource?.type ?? Format.unknown)",
             colorToken: "accentEnergy", state: energyState,
-            series: energyRawSeries.map { rescaled($0, to: energyAxis) }, axis: energyAxis
+            series: energyRawSeries.map { rescaled($0, to: energyAxis) }, axis: energyAxis,
+            details: energyDetails(energyState == .live || energyState == .stalled ? energy : nil,
+                                   state: frames.energy.state, sampledAt: frames.energy.sampledAt,
+                                   now: frames.capturedAt)
         )
 
         // §4.6.4. Footer degrades to the chip name alone when `coreCount` is nil (§5.6.6):
@@ -455,19 +504,22 @@ extension SummaryModel {
             colorToken: "accentGPU", state: gpuState, series: gpuSeries, axis: .percent
         )
 
-        // §4.6.5. `.npu` mirrors `.energy`'s slot exactly (discretion table: one IOReport
-        // subscription, two tiles). §6.4 carries no ANE-utilization history buffer -- only
-        // the headline wattage sum is buffered -- so this tile's chart is empty until a
-        // future phase adds one; fabricating a line from `energyHistory` would plot the
-        // system's total wattage as if it were the ANE's share.
-        let npuState = CardState(frames.energy.state)
-        let aneUtilization = energy?.aneUtilization
+        // §4.11: one exact-name energy channel, with its own availability. No capacity ratio.
+        let aneMetricState = energy?.aneState(parent: frames.energy.state)
+            ?? (frames.energy.state == .live ? .unavailable(reason: "no Neural Engine sample") : frames.energy.state)
+        let npuState = CardState(aneMetricState)
+        let anePower = energy?.aneWatts.map { Format.neuralPower(watts: $0) }
         let npuTile = CardModel(
-            title: "NPU 0",
-            headline: npuState == .live ? (aneUtilization.map { Format.percent(fraction: $0) } ?? Format.unknown)
-                : placeholder(npuState),
-            footer: npuState == .live ? npuFooter(gpu?.chipName) : "",
-            colorToken: "accentNPU", state: npuState
+            title: "NEURAL ENGINE",
+            headline: npuState == .live || npuState == .stalled
+                ? (anePower ?? Format.unknown) : placeholder(npuState),
+            // Not live: the card's own state line already gives the reason (§4.8), so the
+            // footer stays empty rather than print it a second time.
+            footer: npuState == .live ? "Power from energy readings" : "",
+            colorToken: "accentNPU", state: npuState,
+            explanation: "Power used by the Neural Engine. AI can also run on the processor or graphics. Low power alone is not a problem.",
+            details: neuralEngineDetails(energy, state: aneMetricState,
+                                         sampledAt: frames.energy.sampledAt, now: frames.capturedAt)
         )
 
         // §4.6.6. Up to four orange lines, hottest at full opacity -- `temperatureHistory` is
@@ -489,22 +541,57 @@ extension SummaryModel {
             title: "THERMALS",
             headline: thermalState == .live ? Format.temperature(celsius: thermal?.maxCelsius ?? 0)
                 : placeholder(thermalState),
-            footer: frames.thermalPressure.footerText,
+            footer: frames.thermalPressureState == .live ? frames.thermalPressure.footerText
+                : "Cooling status: \(availabilityText(frames.thermalPressureState))",
             colorToken: "accentThermal", state: thermalState, series: thermalSeries, axis: .celsius
         )
 
-        return [disks, networkTile, energyTile, gpuTile, npuTile, thermalsTile]
+        // §4.6.7 and §4.6.8. Appended, never inserted: the six tiles above keep the
+        // indices every caller and every gate has always used for them.
+        return [disks, networkTile, energyTile, gpuTile, npuTile, thermalsTile,
+                projectGPUMemory(frames), projectCooling(frames)]
     }
 
     /// §4.6.3's compact form, distinct from `ThermalPressure.footerText`'s full sentence
     /// (§4.6.6's own footer) -- SPEC.md's own example pairs `Thermals nominal` with the power
     /// source on the Energy tile.
+    public static func availabilityText(_ state: MetricState) -> String {
+        switch state {
+        case .live: "Current reading"
+        case .warming: "Waiting for first reading"
+        case .stalled: "Last reading is stale"
+        case .unavailable(let reason): reason == "permission denied" ? "Permission denied" : "Unavailable: \(reason)"
+        }
+    }
+
+    static func neuralEngineDetails(_ sample: EnergySample?, state: MetricState,
+                                    sampledAt: ContinuousClock.Instant?, now: ContinuousClock.Instant) -> String {
+        var lines = [
+            "Neural Engine power", availabilityText(state),
+            "Source: \(sample?.aneSource ?? "IOReport Energy Model / ANE") (private macOS interface).",
+            "This describes only the Neural Engine. AI can also run on the processor, graphics, or remote services. Low Neural Engine power alone is not a fault.",
+            "Power is the reported energy change converted to joules, divided by the measured elapsed seconds. It is not utilization or available AI capacity.",
+            ReadingDescription.age(sampledAt, now: now)
+        ]
+        if let sample {
+            lines.append("Reported power: \(sample.aneWatts.map { Format.neuralPower(watts: $0) } ?? "unavailable").")
+            if let raw = sample.aneRawEnergyDelta, let unit = sample.aneEnergyUnit {
+                lines.append("Raw energy change: \(raw) \(unit).")
+            }
+            if let seconds = sample.sampleIntervalSeconds { lines.append(ReadingDescription.interval(seconds)) }
+            if let reason = sample.aneUnavailableReason { lines.append("Channel status: \(reason).") }
+        }
+        lines.append("Availability varies by Mac and macOS version. Active Neural Engine power has not been independently calibrated. This telemetry cannot identify the responsible app or workload.")
+        return lines.joined(separator: "\n\n")
+    }
+
     static func thermalPressureShortLabel(_ pressure: ThermalPressure) -> String {
         switch pressure {
         case .nominal: return "Thermals nominal"
         case .fair: return "Thermals fair"
         case .serious: return "Thermals serious"
         case .critical: return "Thermals critical"
+        case .unknown: return "Thermals unknown"
         }
     }
 
@@ -514,22 +601,10 @@ extension SummaryModel {
         return "\(chipName) · \(coreCount) cores"
     }
 
-    /// §5.6.4: "The core count in the footer comes from the SoC identification (§9.2), not
-    /// from IOReport" -- IOReport carries no ANE core count on any Mac. A small table keyed
-    /// on the brand string, the same shape §5.6.6 describes for GPU cores; omitted from the
-    /// footer when the brand string does not match a known chip. Longer variant names
-    /// (`M4 Pro`) are checked before their shorter prefix (`M4`) since the brand string
-    /// contains both.
+    /// §5.6.4: the count comes from the SoC identification, through `NeuralEngine`'s one
+    /// table. A chip the table does not list reads "Apple Neural Engine" with no count.
     static func npuFooter(_ chipName: String?) -> String {
-        guard let chipName else { return "" }
-        let aneCores: [(String, Int)] = [
-            ("M1 Ultra", 32), ("M1 Max", 16), ("M1 Pro", 16), ("M1", 16),
-            ("M2 Ultra", 32), ("M2 Max", 16), ("M2 Pro", 16), ("M2", 16),
-            ("M3 Ultra", 32), ("M3 Max", 16), ("M3 Pro", 16), ("M3", 16),
-            ("M4 Max", 16), ("M4 Pro", 16), ("M4", 16),
-        ]
-        guard let cores = aneCores.first(where: { chipName.contains($0.0) })?.1 else { return "" }
-        return "Apple Neural Engine · \(cores) cores"
+        NeuralEngine.footer(chipName: chipName)
     }
 
     static func rescaled(_ descriptor: SeriesDescriptor, to axis: ChartAxis) -> SeriesDescriptor {
@@ -568,7 +643,10 @@ extension SummaryModel {
                                phraseToken: "textSecondary", tooltip: "")
         }
 
+        // A reading macOS does not supply on this Mac is listed in the tooltip but not
+        // counted: counting it would hold the phrase at "unavailable" for good (§4.7).
         let unavailable = frames.health.filter { $0.state.isUnavailableState }
+        let failed = unavailable.filter { !$0.state.isNotSuppliedHere }
         let stalled = frames.health.contains { $0.state == .stalled }
 
         let phrase: String
@@ -578,12 +656,15 @@ extension SummaryModel {
             // and it is the one no interpolating meter would reveal.
             phrase = "Sampling stalled"
             token = "critical"
-        } else if unavailable.isEmpty {
-            phrase = "Native providers healthy"
+        } else if frames.health.contains(where: { $0.state == .warming }) {
+            phrase = "Waiting for readings"
+            token = "textSecondary"
+        } else if failed.isEmpty {
+            phrase = "Readings are current"
             token = "textSecondary"
         } else {
-            phrase = "\(unavailable.count) providers unavailable"
-            token = unavailable.count <= 2 ? "warning" : "statusDegraded"
+            phrase = "\(failed.count) providers unavailable"
+            token = failed.count <= 2 ? "warning" : "statusDegraded"
         }
 
         let processCount = frames.processes.current.map { "\(Format.count($0.totalCount)) processes" }
@@ -605,6 +686,31 @@ extension MetricState {
         if case .unavailable = self { return true }
         return false
     }
+
+    /// Reasons that mean macOS does not supply the reading on this Mac at all, as distinct
+    /// from a read that failed. The tile still says so; the status line does not count it,
+    /// or it would never clear on such a Mac (§4.7, §4.11). Only reasons a provider states
+    /// in exactly these words belong here.
+    static let notSuppliedReasons: Set<String> = [EnergyProvider.frozenNeuralReason]
+
+    var isNotSuppliedHere: Bool {
+        if case .unavailable(let reason) = self { return Self.notSuppliedReasons.contains(reason) }
+        return false
+    }
+}
+
+extension ProviderHealth {
+    /// The plain name Simple mode uses for a reading it lists in its status details.
+    var plainName: String {
+        switch id {
+        case .npu: "Neural Engine"
+        case .gpu: "graphics"
+        case .energy: "power"
+        case .thermal: "temperature"
+        case .frequency: "processor speed"
+        default: id.rawValue
+        }
+    }
 }
 
 // MARK: - §14.10's Performance projection
@@ -619,8 +725,10 @@ extension MetricState {
 public struct PerformanceModel: Sendable, Equatable {
     /// §4.3.2's meters, one per logical core, in kernel index order. `SummaryModel`'s.
     public let perCore: [MeterModel]
-    /// §5.1.4. The E count is `perCore.count - performanceCores` — derived, never carried
-    /// as a second field, so the two cannot disagree.
+    /// §5.1.4: the blocks the grid draws, one per tier, already worded for the display mode.
+    public let coreLayout: CoreLayout
+    /// The core count of performance level 0 (§5.1.3). Kept for callers that predate
+    /// `coreLayout`; the grid no longer reads it.
     public let performanceCores: Int
     /// Card 1's headline. Identical to `SummaryModel.cpuOverview.headline`.
     public let cpuHeadline: String
@@ -636,27 +744,19 @@ public struct PerformanceModel: Sendable, Equatable {
     /// Projected because `projectMemory` returns it; §14.10's card 3 does not draw a
     /// meter (§4.5's belongs to the Summary pane) and no view reads this today.
     public let memoryMeter: MeterModel
-    /// §4.10: the three card titles and the two cluster words, so the view holds no wording.
+    /// §4.10: the three card titles, so the view holds no wording. The tier words travel in
+    /// `coreLayout`.
     public let titles: [String]
-    public let clusterWords: (performance: String, efficiency: String)
-
-    public static func == (a: PerformanceModel, b: PerformanceModel) -> Bool {
-        a.perCore == b.perCore && a.performanceCores == b.performanceCores
-            && a.cpuHeadline == b.cpuHeadline && a.cpuState == b.cpuState
-            && a.cpuSeries == b.cpuSeries && a.cpuFooter == b.cpuFooter && a.memory == b.memory
-            && a.memoryMeter == b.memoryMeter && a.titles == b.titles
-            && a.clusterWords == b.clusterWords
-    }
 
     public init(
         perCore: [MeterModel], performanceCores: Int, cpuHeadline: String,
         cpuState: CardState, cpuSeries: [SeriesDescriptor], cpuFooter: String,
         memory: CardModel, memoryMeter: MeterModel,
         titles: [String] = ["PER-CORE UTILIZATION", "CPU HISTORY", "MEMORY HISTORY"],
-        clusterWords: (performance: String, efficiency: String) = ("P", "E")
+        coreLayout: CoreLayout? = nil
     ) {
         self.titles = titles
-        self.clusterWords = clusterWords
+        self.coreLayout = coreLayout ?? CoreLayout(captions: perCore.map(\.caption))
         self.perCore = perCore
         self.performanceCores = performanceCores
         self.cpuHeadline = cpuHeadline
@@ -705,9 +805,9 @@ public struct PerformanceModel: Sendable, Equatable {
             memory: summary.memory,
             memoryMeter: summary.memoryMeter,
             titles: mode == .simple
-                ? ["EACH PROCESSOR CORE", "PROCESSOR, LAST MINUTE", "MEMORY, LAST MINUTE"]
-                : ["PER-CORE UTILIZATION", "CPU HISTORY", "MEMORY HISTORY"],
-            clusterWords: mode == .simple ? ("Fast", "Efficient") : ("P", "E")
+                ? ["EACH PROCESSOR CORE", "RECENT PROCESSOR ACTIVITY", "MEMORY ALLOCATION"]
+                : ["PER-CORE UTILIZATION", "CPU HISTORY", "MEMORY ALLOCATION"],
+            coreLayout: summary.coreLayout
         )
     }
 }

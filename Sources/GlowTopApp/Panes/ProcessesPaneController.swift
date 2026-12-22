@@ -16,12 +16,14 @@ final class ProcessesPaneController: NSViewController, PaneController {
     /// The last sample fetched from the store, re-projected immediately on a search or sort
     /// change rather than waiting up to a second for the next poll tick.
     private var lastSample: ProcessSample?
+    private var lastSampleState: MetricState = .warming
 
     private let tableView = ProcessesTableView()
     private let scrollView = NSScrollView()
     private let searchField = NSSearchField()
     private let countLabel = NSTextField(labelWithString: "")
     private let cadenceLabel = NSTextField(labelWithString: "1 Hz")
+    private let energyLegend = NSTextField(labelWithString: "Energy score: " + EnergyScore.legend)
     /// §8.5 item 1's toolbar trigger. Disabled with no row selected and for PID 0/1 (§8.5's
     /// guardrail) -- the second layer; `ProcessActions.guardrail` is the first, and the one
     /// that logs.
@@ -118,6 +120,12 @@ final class ProcessesPaneController: NSViewController, PaneController {
 
         root.addSubview(toolbar)
         root.addSubview(scrollView)
+        energyLegend.translatesAutoresizingMaskIntoConstraints = false
+        energyLegend.font = .systemFont(ofSize: 11)
+        energyLegend.textColor = NSColor(cgColor: theme.cgColor("textSecondary")) ?? .secondaryLabelColor
+        energyLegend.toolTip = EnergyScore.explanation
+        energyLegend.setAccessibilityHelp(EnergyScore.explanation)
+        root.addSubview(energyLegend)
 
         NSLayoutConstraint.activate([
             toolbar.topAnchor.constraint(equalTo: root.topAnchor),
@@ -142,7 +150,10 @@ final class ProcessesPaneController: NSViewController, PaneController {
             scrollView.topAnchor.constraint(equalTo: toolbar.bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: energyLegend.topAnchor, constant: -6),
+            energyLegend.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+            energyLegend.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -12),
+            energyLegend.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -8),
         ])
 
         view = root
@@ -187,6 +198,7 @@ final class ProcessesPaneController: NSViewController, PaneController {
         view.layer?.backgroundColor = Theme.cgColor(hex: theme.background)
         countLabel.textColor = NSColor(cgColor: theme.cgColor("textSecondary")) ?? .secondaryLabelColor
         cadenceLabel.textColor = NSColor(cgColor: theme.cgColor("textSecondary")) ?? .secondaryLabelColor
+        energyLegend.textColor = NSColor(cgColor: theme.cgColor("textSecondary")) ?? .secondaryLabelColor
         tableView.reloadData()
     }
 
@@ -196,24 +208,8 @@ final class ProcessesPaneController: NSViewController, PaneController {
     /// sampling regardless (§3.3 exempts it), so what starts and stops here is the
     /// projection, the diff and the redraw -- the cost that actually exists.
     func paneDidBecomeVisible() {
-        // §12.3's hand-off. The parked PID becomes §8.7's selection identity, and `render(_:)`
-        // selects and scrolls to it exactly as it does after a re-sort — on the first frame that
-        // has rows, whether that is the cached model or the first awaited sample. §8.4's filter is
-        // cleared the way Esc clears it: a row promised by another pane must not arrive hidden.
-        //
-        // Above the `pollTask` guard deliberately: on a repeat visit the guard returns early, and
-        // a PID consumed below it would stay parked and fire on some unrelated later visit.
-        if let pid = state.pendingProcessPID {
-            state.pendingProcessPID = nil
-            selectedPID = pid
-            searchField.stringValue = ""
-            searchQuery = ""
-            // Re-project rather than re-render: `model` is the last *filtered* projection, so
-            // redrawing it would keep the rows the cleared filter just removed. On a first
-            // visit `lastSample` is nil and this returns early — the selection then lands with
-            // the first frame, which is an actor hop away, not a 1 s wait.
-            reprojectAndRender()
-        }
+        // A navigation request must be consumed even when polling is already active.
+        consumePendingNavigation()
         guard pollTask == nil else { return }
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -225,6 +221,30 @@ final class ProcessesPaneController: NSViewController, PaneController {
         }
     }
 
+    /// §4.5 / §8.3 and §12.3 share one one-shot hand-off. Project only after applying
+    /// both requests so a requested PID remains selected in the requested ordering.
+    private func consumePendingNavigation() {
+        let requestedSort = state.pendingProcessSortKey
+        let requestedPID = state.pendingProcessPID
+        guard requestedSort != nil || requestedPID != nil else { return }
+        state.pendingProcessSortKey = nil
+        state.pendingProcessPID = nil
+        if let requestedSort {
+            sortKey = requestedSort
+            ascending = false
+            selectedPID = nil
+            updateSortIndicators()
+            scrollView.contentView.scroll(to: .zero)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+        if let requestedPID { selectedPID = requestedPID }
+        searchField.stringValue = ""
+        searchQuery = ""
+        // The last model may have been filtered. Re-project the full cached sample;
+        // on first entry the pending selection is applied by the immediate first fetch.
+        reprojectAndRender()
+    }
+
     func paneDidResignVisible() {
         pollTask?.cancel()
         pollTask = nil
@@ -234,6 +254,13 @@ final class ProcessesPaneController: NSViewController, PaneController {
     }
 
     private func handle(_ frame: MetricStore.Frame<ProcessSample>) {
+        lastSampleState = frame.state
+        switch frame.state {
+        case .live: cadenceLabel.stringValue = state.paused ? "Paused" : "Live readings"
+        case .warming: cadenceLabel.stringValue = "Waiting for readings"
+        case .stalled: cadenceLabel.stringValue = state.paused ? "Paused" : "Readings stale"
+        case .unavailable(let reason): cadenceLabel.stringValue = "Readings unavailable"; cadenceLabel.toolTip = reason
+        }
         guard let sample = frame.current else { return }
         lastSample = sample
         reprojectAndRender()
@@ -241,7 +268,8 @@ final class ProcessesPaneController: NSViewController, PaneController {
 
     private func reprojectAndRender() {
         guard let sample = lastSample else { return }
-        render(ProcessesModel.project(sample, sort: sortKey, ascending: ascending, search: searchQuery))
+        render(ProcessesModel.project(sample, sort: sortKey, ascending: ascending, search: searchQuery,
+                                      state: lastSampleState))
     }
 
     // MARK: - §8.1 toolbar actions
@@ -269,7 +297,7 @@ final class ProcessesPaneController: NSViewController, PaneController {
     private func showInspector(for detail: ProcessRowDetail) {
         guard let window = view.window, let sample = lastSample,
               let row = sample.rows.first(where: { $0.pid == detail.pid }) else { return }
-        let inspectorModel = ProcessesModel.inspector(for: row, in: sample)
+        let inspectorModel = ProcessesModel.inspector(for: row, in: sample, state: lastSampleState)
         inspectorSheet.present(name: detail.name, model: inspectorModel, in: window)
     }
 
@@ -351,7 +379,7 @@ final class ProcessesPaneController: NSViewController, PaneController {
         ColumnSpec(key: .memory, title: "Memory", width: 90, minWidth: nil),
         ColumnSpec(key: .threads, title: "Threads", width: 60, minWidth: nil),
         ColumnSpec(key: .user, title: "User", width: 110, minWidth: nil),
-        ColumnSpec(key: .energy, title: "Energy", width: 70, minWidth: nil),
+        ColumnSpec(key: .energy, title: EnergyScore.title, width: 110, minWidth: 105),
         ColumnSpec(key: .path, title: "Path", width: 240, minWidth: 200),
     ]
 
@@ -360,7 +388,7 @@ final class ProcessesPaneController: NSViewController, PaneController {
     private static let simpleTitles: [String: String] = [
         // "Processor %" does not fit §8.2's 70 pt CPU column once the sort chevron takes its
         // share, and a truncated header reads worse than a technical one. "CPU use" fits.
-        "PID": "ID", "CPU %": "CPU use", "Energy": "Battery use", "Path": "Location",
+        "PID": "ID", "CPU %": "CPU use", "Path": "Location",
     ]
 
     /// Called from `render(_:)` once a second; writes a header only when its word changes.
@@ -381,6 +409,7 @@ final class ProcessesPaneController: NSViewController, PaneController {
         for spec in Self.columnSpecs {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(spec.key.rawValue))
             column.title = spec.title
+            if spec.key == .energy { column.headerToolTip = EnergyScore.explanation }
             column.width = spec.width
             if let minWidth = spec.minWidth {
                 column.minWidth = minWidth
@@ -632,6 +661,12 @@ extension ProcessesPaneController: NSTableViewDataSource, NSTableViewDelegate {
         // early, and a recycled cell must pick up a theme change too.
         cell.textField?.textColor = NSColor(cgColor: theme.cgColor("textPrimary")) ?? .labelColor
         cell.textField?.stringValue = Self.text(for: key, in: detail)
+        if key == .energy {
+            cell.toolTip = detail.energyHelp
+            cell.textField?.setAccessibilityLabel(EnergyScore.title)
+            cell.textField?.setAccessibilityValue(detail.energyText == Format.unknown ? "Unavailable" : detail.energyText)
+            cell.textField?.setAccessibilityHelp(detail.energyHelp)
+        }
         if key == .name {
             cell.imageView?.image = detail.path.map(icon(for:))
         }
@@ -704,7 +739,7 @@ extension ProcessesPaneController: NSMenuDelegate {
             ProcessRowDetail(
                 pid: pid, uid: pid == 1 ? 0 : 501, path: "/usr/bin/fixture", pidText: "\(pid)",
                 name: name, cpuText: "0.0%", memoryText: "1 MB", threadsText: "1",
-                userText: pid == 1 ? "root" : "fixture", energyText: Format.unknown,
+                userText: pid == 1 ? "root" : "fixture", energyText: EnergyScore.text(100),
                 pathText: "/usr/bin/fixture"
             )
         }
@@ -722,7 +757,11 @@ extension ProcessesPaneController: NSMenuDelegate {
         controller.applyMenuState(to: menu, forRow: 1)
         menu.update()
         let ordinary = menu.items.first?.isEnabled
+        controller.applyColumnTitles()
+        let energyColumn = controller.tableView.tableColumns.first { $0.identifier.rawValue == ProcessSortKey.energy.rawValue }
+        let energyCell = controller.tableView(controller.tableView, viewFor: energyColumn, row: 1) as? NSTableCellView
 
+        let navigation = navigationSelfChecks()
         return [
             PaneAssertion(
                 name: "processes-quit-item-stays-disabled-for-launchd-after-appkit-validation",
@@ -734,7 +773,79 @@ extension ProcessesPaneController: NSMenuDelegate {
                 pass: ordinary == true,
                 detail: "enabled=\(ordinary.map(String.init) ?? "nil")"
             ),
+            PaneAssertion(
+                name: "energy-score-label-scale-and-accessible-value",
+                pass: energyColumn?.title == EnergyScore.title
+                    && (energyColumn?.minWidth ?? 0) >= 105
+                    && energyCell?.textField?.stringValue == "100"
+                    && energyCell?.textField?.accessibilityLabel() == EnergyScore.title
+                    && energyLegendText(controller).contains("highest measured process"),
+                detail: "Relative score 100; no battery percentage; readable scale and cell label"
+            ),
+        ] + navigation
+    }
+
+    private static func navigationSelfChecks() -> [PaneAssertion] {
+        let state = AppState()
+        let controller = ProcessesPaneController(store: MetricStore(), state: state)
+        controller.view.frame = CGRect(x: 0, y: 0, width: 1172, height: 778)
+        controller.view.layoutSubtreeIfNeeded()
+        controller.lastSample = ProcessSample(rows: [
+            ProcessRow(pid: 100, name: "small", cpuPercent: 80, residentBytes: 10, threadCount: 1),
+            ProcessRow(pid: 200, name: "large", cpuPercent: 10, residentBytes: 90, threadCount: 1),
+            ProcessRow(pid: 300, name: "medium", cpuPercent: 20, residentBytes: 50, threadCount: 1),
+        ], totalCount: 3, inspectableCount: 3, enumerationMilliseconds: 0)
+        controller.lastSampleState = .live
+        controller.searchQuery = "small"
+        controller.searchField.stringValue = "small"
+        controller.selectedPID = 100
+        controller.reprojectAndRender()
+        state.pendingProcessSortKey = .memory
+        controller.consumePendingNavigation()
+        let memoryOrder = controller.model.rows.map(\.pid)
+        let memoryOK = memoryOrder == [200, 300, 100] && !controller.ascending
+            && controller.sortKey == .memory && controller.searchQuery.isEmpty
+            && controller.searchField.stringValue.isEmpty && controller.selectedPID == nil
+            && state.pendingProcessSortKey == nil && state.pendingProcessPID == nil
+            && controller.tableView.highlightedTableColumn?.identifier.rawValue == "memory"
+
+        // Services/Connections supply only a PID. They must still reveal that PID after
+        // clearing a search, while preserving the user's current sort direction.
+        controller.sortKey = .name
+        controller.ascending = true
+        controller.searchQuery = "large"
+        controller.searchField.stringValue = "large"
+        controller.reprojectAndRender()
+        state.pendingProcessPID = 100
+        controller.consumePendingNavigation()
+        let selectedRow = controller.tableView.selectedRow
+        let pidOK = state.pendingProcessPID == nil && controller.selectedPID == 100
+            && controller.sortKey == .name && controller.ascending
+            && controller.searchQuery.isEmpty && controller.searchField.stringValue.isEmpty
+            && selectedRow >= 0 && selectedRow < controller.model.rows.count
+            && controller.model.rows[selectedRow].pid == 100
+
+        // After consumption, revisiting must not reapply an old navigation request.
+        controller.sortKey = .cpu
+        controller.ascending = true
+        controller.searchQuery = "medium"
+        controller.searchField.stringValue = "medium"
+        controller.consumePendingNavigation()
+        let consumedOnce = controller.sortKey == .cpu && controller.ascending
+            && controller.searchQuery == "medium" && state.pendingProcessSortKey == nil
+            && state.pendingProcessPID == nil
+        return [
+            PaneAssertion(name: "memory-process-navigation-clears-filter-and-sorts-descending",
+                          pass: memoryOK, detail: "Order=\(memoryOrder); filter and selection cleared"),
+            PaneAssertion(name: "process-pid-navigation-still-reveals-requested-process",
+                          pass: pidOK, detail: "Services/Connections PID 100 selected; existing name sort preserved"),
+            PaneAssertion(name: "process-navigation-is-consumed-once",
+                          pass: consumedOnce, detail: "Later sort and filter remain unchanged"),
         ]
+    }
+
+    private static func energyLegendText(_ controller: ProcessesPaneController) -> String {
+        controller.energyLegend.stringValue
     }
 }
 

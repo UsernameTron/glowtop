@@ -187,6 +187,27 @@ xcrun stapler validate ~/Applications/GlowTop.app
 
 Every provisional number in this document assumes this machine. Numbers that would differ materially on a smaller Mac (an 8-core MacBook Air) are called out where they occur.
 
+**The second reference machine (M04, §14.12).** A Mac Studio. Every row was read on the machine by `scripts/hardware-recon.sh` on 2026-12-22; the report is `docs/measurements/2026-12-22-recon-012735.md`.
+
+| Property | Value |
+|---|---|
+| Model | `Mac17,14` (`hw.targettype` J775c), Apple M5 Max |
+| macOS | 27.2 (26B118) |
+| Architecture | arm64 |
+| Logical cores | 18, in two tiers (`hw.nperflevels` = 2) |
+| Super cores | 6, kernel indices 12 to 17, one cluster |
+| Performance cores | 12, kernel indices 0 to 11, two clusters of 6 |
+| Efficiency cores | none |
+| Top frequency | 4608 MHz for the super cores, 4380 MHz for the performance cores, from the device tree's own tables (§5.9.1) |
+| Physical memory | 64 GB (`hw.memsize` = 68719476736) |
+| GPU | 40 cores. Metal's recommended limit is 55,662,788,608 bytes (51.84 GiB) with `iogpu.wired_limit_mb` at 0 |
+| Fans | 2, each 1000 to 3625 rpm |
+| Power | AC only, no battery |
+| Display | 5120 x 2880, external |
+| Swift | 6.4 from the Command Line Tools, with no Xcode. SDKs 26.5 and 27.0 are installed and only 26.5 builds the app (§13.1.14) |
+
+Two figures in the maintainer's hardware reference differ from what was read: it gives macOS 27.3 and a GPU limit near 48 GiB. The table has the readings. The gates were read on this machine on 2026-12-22 (§13.1.14). Not yet done there: a person's look at the app on its display, the by-eye half of gate 3, and §13.6's cross-checks. The rows of the first table are unchanged and are still what every number recorded before M04 was measured against.
+
 ---
 
 ## 3 Window & navigation model
@@ -197,7 +218,7 @@ A single main window. No document model, no tabs, no multiple windows in M01.
 
 | Property | Value |
 |---|---|
-| Default size | 1440 × 900 points |
+| Default size | 1440 × 900 points. On a first launch the window is sized from its screen (below) |
 | Minimum size | 1100 × 700 points |
 | Maximum size | unbounded (resizable, full-screen capable) |
 | Title | `GlowTop` |
@@ -207,6 +228,16 @@ A single main window. No document model, no tabs, no multiple windows in M01.
 | Closing behavior | Closing the window quits the app (`applicationShouldTerminateAfterLastWindowClosed` returns `true`) |
 
 Below 1100 points wide, the tile grid (§4.3) cannot hold three columns without tiles becoming illegible; the minimum size enforces this rather than degrading.
+
+**First launch (1.3).** When no frame has been saved under the autosave name, the window
+opens at 80 % of its screen's usable width and 90 % of its usable height (the screen less
+the menu bar and Dock), never smaller than the default 1440 × 900, never larger than
+2560 × 1500, and never larger than the usable area itself. It is centred in that area. A
+laptop's own panel therefore opens at the default as before, and a 5K or 6K display opens
+wide enough for §4.1's wide profile without a corner being dragged. A saved frame always
+wins: the rule is asked once per Mac. It is pure arithmetic in `WindowSizing`, tested
+without a window (§13.5 item 17). A run under the measurement hooks (§13.1.5) saves no
+frame, so measuring the app does not change how it next opens (§13.1.14).
 
 The app is forced dark because the entire palette (§7) is built for luminous marks on a near-black ground. A light mode is a second palette, a second set of contrast decisions, and a second thing to test, for a tool used on a dark desktop.
 
@@ -316,7 +347,10 @@ An app that shows a spinner while it warms up is worse than one that shows its s
 
 ## 4 Summary pane layout
 
-The Summary pane is the reason the app exists. It is a fixed four-row grid inside a scroll view; if the window is shorter than the content, the pane scrolls vertically, and nothing reflows or hides. *Amended 2026-09-21 (1.1.3):* the pane pins to the **top** of the detail area. Until 1.1.3 a window taller than the 778 pt content showed the cards at the bottom under a dead band, and a window shorter than it opened scrolled to the bottom: `NSClipView` takes its flippedness from its document view, and this pane's is unflipped. The scroll view now uses a flipped clip view; the pane's own bottom-left layer geometry is unchanged, and gate 12 asserts a 0 pt gap above the pane in a 1078 pt viewport (it read 300 pt before the fix).
+The Summary pane leads with memory inside a top-pinned vertical scroll view. Below 1120 pt
+of content width, the busiest-process card moves to a full-width row beneath gauges and CPU.
+Text keeps its readable size; the document grows to fit measured headers and footers.
+The flipped clip view preserves the pane's own bottom-left layer coordinates.
 
 ### 4.1 Grid
 
@@ -324,11 +358,39 @@ The Summary pane is the reason the app exists. It is a fixed four-row grid insid
 |---|---|
 | Outer padding | 16 points on all sides |
 | Inter-card gap | 12 points, horizontal and vertical |
-| Row heights | Row 1: 260 pt · Row 2: 150 pt · Row 3: 150 pt · Row 4: 150 pt |
-| Total content height | 16 + 260 + 150 + 150 + 150 + (3 × 12) + 16 = 778 pt for the pane; + 32 (status bar) = 810 pt for the detail area. An earlier revision printed the sum of these same terms as 878, and a pane sized to the printed number carried 68 pt of dead space at its top (phase-03). |
-| Column model | Row 1 is three cards at 22 % / 45 % / 33 % of content width; rows 2–4 divide content width evenly (row 2: one full-width card; rows 3 and 4: three equal cards) |
+| Row heights | Memory: 360 pt · CPU/gauges/processes: 320 pt · each tile row: at least 180 pt |
+| Total content height | At least 1330 pt at wide content widths since 1.3: three tile rows, each at least 190 pt because each holds a tile with a Details control (§4.6). Add a 320 pt process row and 12 pt gap below the 1120 pt content-width breakpoint. Tile rows expand for measured wrapped headings and footers. The status bar and assessment banner remain outside the document. |
+| Column model | Memory spans the width. Wide: gauges/CPU/processes retain 22/45/33 proportions after gaps. Narrow: gauges/CPU use 28/72 after one gap, followed by full-width processes. The first two tile rows hold three equal columns and the third holds two (§4.6). From a content width of 1700 pt the wide profile below replaces all of this row. |
 
 At the 1440-point default width, content width is 1440 − 260 (sidebar) − 32 (padding) = 1148 points. (As built the sidebar measures ≈148 pt and the content width is 1260 — §3.2's 2026-09-02 note; the arithmetic below is unchanged in form.) The 22 / 45 / 33 percentages apply to the content width **after** the two 12-point gaps are removed, so cards plus gaps sum exactly to the content width — 247.3 / 505.8 / 370.9 at the default. §4.3.1–§4.3.3's ≈ 253 / 517 / 379 are the ungapped percentages and stay as approximations; laid out literally they overflow the content width by 25 points and clip the process card (phase-03).
+
+**Wide profile (1.3).** From a content width of 1700 pt, which a window on a 5K or 6K
+display reaches and a laptop's own panel does not, three things change and nothing else:
+
+| | Below 1700 pt | From 1700 pt |
+|---|---|---|
+| Tiles | Three rows: three, three and two | Two rows of four. Above: Disks, Network, GPU, GPU memory. Below: Energy, Thermals, Cooling, Neural Engine |
+| Gauges card | 22 % of the width after gaps | 22 %, and never wider than 320 pt. The CPU card takes what the gauges give up; the process card keeps its 33 % |
+| A viewport taller than the document | The spare height stays below the last row | Each tile row grows by an equal share of it, up to 160 pt a row. What is left stays below the last row |
+
+The cap was 80 pt when phase 21 set it. A first-launch window on a 6K display has about
+313 pt to spare (§3.1), and at 80 pt a row half of that stayed an empty band below the
+tiles. The document's minimum height is a floor and not its height: the scroll view gives
+the pane the viewport's height whenever the viewport is the taller of the two, which is the
+arrangement the Performance pane already had. Until 2026-12-22 the Summary pane was pinned
+to its minimum, so the growth this table describes happened in gate 12's own views and
+never in the running app (§14.12).
+
+The document is at least 1140 pt tall in the wide profile: two tile rows where the
+standard profile has three. The memory card stays pinned to the top in both. Spare height
+goes to the tile rows because a tile's plot takes whatever height its row has. The CPU row
+does not grow: its three cards share one height and two of them are instruments of a fixed
+size, four 159 pt meters and twelve process rows, which a taller card would only surround
+with empty space.
+
+Tiles keep their indices in both profiles, so a tile's key, its Details control, its
+accessibility identifier and every gate that names a tile by index mean the same thing at
+any width. Only the rows change, and they are data: `SummaryMetrics.tileRows`.
 
 ### 4.2 Card chrome
 
@@ -347,7 +409,12 @@ Every card in every pane shares one appearance:
 
 **Tabular figures are mandatory on every number that changes.** Proportional digits make a value jitter horizontally as it updates, which reads as instability in a tool whose job is to look stable.
 
-### 4.3 Row 1 — meters, CPU overview, top processes
+Summary overrides only typography and spacing: 16 pt inner padding, 13 pt titles, 26 pt
+main readings, 12 pt supporting text, 11 pt axes and meter captions. Long readings wrap at
+their full size before any reduction; measured bands keep text outside plots and glow.
+Performance and Power & Freq retain the compact defaults above.
+
+### 4.3 Row 2 — meters, CPU overview, top processes
 
 #### 4.3.1 Four vertical segmented meters (card 1, ≈253 pt)
 
@@ -383,9 +450,23 @@ The "Clock" meter is the one that does not map cleanly to a percentage. Its fill
 |---|---|
 | Title | `CPU OVERVIEW` |
 | Headline | Total CPU %, SF Pro Display 24 pt medium, green, top-trailing, e.g. `15.8%` |
-| Per-core strip | A row of `N` horizontal mini-meters (one per logical core) directly under the headline, height 6 pt each, 2 pt gap, full card width, green, lit fraction = that core's utilization. With 14 cores at 517 pt, each is ≈ 34 pt wide. Above 32 cores the strip switches to 2 rows. Each meter carries a `P` or `E` cluster caption (§5.1.4), SF Mono 9 pt, `#7A7A88` for P and `#57575F` for E. |
+| Per-core strip | A row of `N` horizontal mini-meters (one per logical core) directly under the headline, height 6 pt each, full card width, green, lit fraction = that core's utilization. With 14 cores at 517 pt, each is ≈ 34 pt wide. The marks are drawn in clusters (below). Each meter carries its tier's caption (§5.1.4), SF Mono 9 pt: `P` or `E` on the first reference machine, `S` or `P` on the second. The caption is `#57575F` for the slowest tier of a chip with more than one tier and `#7A7A88` for every other tier, so on the first machine `P` and `E` keep the colours they have always had. The marks run in §5.1.4's order, fastest tier first, wherever the kernel numbers those cores (amended 2026-12-22, §14.9). |
 | Chart | The overlay chart described in §4.4, filling the remaining height (≈150 pt) |
 | Footer | `14 logical processors · Speed Apple managed` |
+
+**Clusters in the strip (1.3).** Two marks of one cluster (§5.1.4) are 2 pt apart; two
+clusters are at least 10 pt apart, so eighteen marks read as three sets of six and not as
+one row of eighteen. Every mark is the same width, rounded down to half a point, and what
+the rounding leaves over goes to the gaps between clusters, or between marks when there is
+one cluster, so the strip always spans the card's inner width exactly. When a mark would be
+narrower than 8 pt the cluster gaps are given up and the marks share the width 2 pt apart,
+as the strip did before 1.3. The strip is one row at any core count: the two-row switch
+this section once promised above 32 cores was never built, and is withdrawn (§14.9).
+
+The strip is rebuilt when the card's width changes, not only when the core count does. A
+mark is a texture of a fixed size (§6.5), so until 1.3 a window resized after launch kept
+marks of the width it was launched with. The arithmetic is `CoreStripLayout`, tested
+without a window (§13.5 item 17).
 
 The per-core strip is what makes a single pinned core visible. A total that reads 7 % while one core sits at 100 % is the most common interesting state on a 14-core machine, and a single aggregate number hides it completely.
 
@@ -394,15 +475,16 @@ The per-core strip is what makes a single pinned core visible. A total that read
 | Element | Specification |
 |---|---|
 | Title | `TOP CPU PROCESSES` |
-| Header right | Total process count, e.g. `1138 total`, SF Pro Text 10 pt, `#6E6E7E` |
+| Header right | Total process count, e.g. `1138 total`, SF Pro Text 12 pt, `#6E6E7E` |
 | Rows | 12, fixed. Sorted by CPU % descending. |
-| Row height | 15 pt |
-| Columns | PID (44 pt, trailing, `#6E6E7E`) · Name (flexible, leading, `#D8D8E0`, truncated with a middle ellipsis) · CPU (52 pt, trailing, green, 1 decimal) · GPU (44 pt, trailing, blue, 1 decimal, §5.6.7) · Memory (64 pt, trailing, magenta, §4.9 formatting) |
-| Font | SF Mono 10 pt for all numeric columns; SF Pro Text 10 pt for Name |
+| Row height | 20 pt pitch; 18 pt text bounds |
+| Columns | PID, CPU, GPU and Memory reserve measured numeric widths (minimum 44/52/44/64 pt); Name receives the remaining width with a middle ellipsis. Numeric columns remain trailing-aligned. The full-width narrow layout preserves the same readings. |
+| Memory figure | §5.5.6's: the footprint where the snapshot has one, resident size where it has none (ruled 2026-12-22, §14.9). The Processes pane's Memory column shows the same figure for the same process |
+| Font | SF Mono 12 pt for numeric columns; SF Pro Text 13 pt for Name |
 | Refresh | 1 Hz (§5.5.3) — deliberately slower than the meters |
-| Row reordering | When the sort order changes, rows animate to their new position over 250 ms with ease-in-out |
+| Row reordering | Rows retain PID identity and snap into measured slots when the order changes; no movement animation can carry text through another row. Resizing clears existing layer animations before placing the slots. |
 
-Process rows update at 1 Hz, not 10 Hz, for two reasons: enumerating ~840 processes costs real time (§5.5.4), and a top-process list that reshuffles ten times a second is unreadable. The 250 ms reorder animation exists so the eye can follow a row that moves rather than losing it.
+Process rows update at 1 Hz, not 10 Hz, for two reasons: enumerating ~840 processes costs real time (§5.5.4), and a top-process list that reshuffles ten times a second is unreadable. *Amended 2026-10-20:* Summary rows update directly into stable slots; native inspection found that animated rank changes made rows cross and text overlap. The same PID keeps the same layers, changed text alone is rewritten, and identical frame/scale layout calls remain no-ops.
 
 The GPU column reads a real percentage (§5.6.7) for every PID GlowTop can inspect. It reads `—` only for the ~40 % of PIDs that refuse unprivileged inspection outright (§5.5.1) — the same set whose CPU and memory columns are also unavailable — not as a general fallback for the column as a whole.
 
@@ -434,34 +516,83 @@ Drawing rules: each series is a single `CGPath` built once per frame from the ri
 
 The kernel series is included because the gap between total and kernel time is diagnostically the most useful thing on the chart: a machine at 60 % total with 45 % in the kernel is doing something very different from one at 60 % in user space.
 
-### 4.5 Row 2 — Memory Utilization
+### 4.5 Row 1 — Memory health, allocation and processes
 
-A single full-width card (≈1148 pt).
+A 360 pt full-width card leads Summary in both label modes. The headline uses the shared
+OS-pressure interpretation (§4.11), with one compact guidance line when needed. The complete
+explanation and suggestions remain selectable in Details and accessible help. A second
+“Comfortable” badge is not repeated in the footer. Allocation alone never establishes health.
+The card shares GlowTop's metric styling: uppercase section headings, memory-accent quantities and
+resident values, and a bright neutral healthy headline. Missing values stay neutral, stale
+values dim, and pressure warnings retain their warning/critical colors. Comfortable history
+uses a subdued memory accent; contiguous same-state observations render as solid spans,
+while missing readings and sampler stalls retain their gaps.
 
-| Element | Specification |
+| Region | Specification |
 |---|---|
-| Title | `MEMORY UTILIZATION` |
-| Headline | `66.3 GB resident / 128 GB`, SF Pro Display 24 pt medium, magenta `#FF2D95` — the word is "resident", never "used" (§5.2.3) |
-| Segmented meter | Horizontal, on the left, 260 pt wide × 22 pt tall, 40 segments of 5 pt with 1.5 pt gaps, magenta, lit fraction = resident / total |
-| Timeline | Fills the remaining width (≈860 pt) × 90 pt tall: a 60-second stacked area chart of memory composition |
-| Footer | `Reclaimable 18.4 GB · Free 43.3 GB · Swap 0 B` |
+| Header | `MEMORY`, the full health headline, and a 24 pt-high keyboard-accessible Details control |
+| Health | One reserved short line for warnings, stale, warming and unavailable guidance; no graphics behind text |
+| Allocation history | `Allocation · last 60 seconds`: a 2 pt memory-accent trace, 20% gradient fill, soft theme glow capped at 6 pt, and a live endpoint only for readings no older than 2 s. Three labelled ticks use a fixed 0 → physical RAM axis. Actual observation timestamps determine horizontal position. Invalid samples and >2 s intervals split the stroke and fill. Flat readings stay flat. |
+| Largest visible processes | Three rows from the full inspectable process sample, ordered by resident bytes descending and PID ascending for ties. Reserve the value column; truncate only process names. Slim glowing bars compare resident bytes relative to the largest displayed process; all-zero rows have empty bars. Label `Relative resident memory · not additive`. These are individual resident-memory readings, not complete app attribution or a diagnosis of pressure. |
+| View processes | Opens Processes with Memory descending, clears the search and previous PID selection, and consumes the navigation request once (§8.3). |
+| Quantities | Allocated uses 35% of usable quantity width, a 32 pt value and adjacent 13 pt physical-capacity caption. Compressed, Reclaimable and Swap divide the remainder equally with 13 pt labels and 26 pt values. |
+| Capacity | A physical-capacity track beneath Allocated; compression is the bright nested portion inside allocation. Remaining track is not labelled free. Invalid capacity/composition suppresses the bar; genuine zero remains an empty track. |
+| Pressure history | `Pressure · last 60 s`, a 6 pt state strip, and `−60 s` / `Now` endpoints in a separate 20 pt footer. Unavailable intervals remain gaps; no observations shows waiting wording. |
 
-Timeline series, stacked bottom to top, each a filled area with no stroke:
+Header/guidance, the enlarged chart/process body, quantities/capacity and pressure footer
+occupy separate reserved bands with measured text and glow bounds. Processes reserve 300–340 pt,
+13 pt names, 14 pt resident values and 40 pt row pitch. The allocation chart takes the remaining
+width; its layer is 124 pt high with an 8 pt glow gutter. Detailed stacked allocation history remains
+on Performance (§14.10). Glow applies to graphics only and respects the theme's zero-glow setting.
+Shared card header layout reserves title/headline
+widths and an 8 pt gap; when necessary, headers use two lines and the chart starts lower.
 
-| Layer | Color | Opacity |
-|---|---|---|
-| Wired | `#FF2D95` | 90 % |
-| Active | `#FF2D95` | 60 % |
-| Compressed | `#C724B1` | 55 % |
-| Cached / inactive | `#7A2A6E` | 40 % |
+Largest-process rows reuse the existing 1 Hz sample; no new provider or polling is added.
+Timestamped allocation history uses the existing memory observations without smoothing,
+resampling, or averaging. The shared chart renderer's timestamp positioning, padding and glow
+are opt-in; other charts retain their rendering. Reapplying identical history, time, geometry
+and theme skips the allocation draw; unchanged capacity segments also skip layer writes.
+Current allocated/compressed bytes remain optional typed presentation data, without parsing
+formatted quantities. Stale readings and history dim to 35%; the endpoint is hidden.
+Warming/unavailable process data shows an explicit empty state. Stale rows remain dimmed and
+labelled “Last reading”, and their RSS values are never summed into system allocation.
 
-Free memory is the unfilled remainder to the top of the plot. Swap is not stacked — it is drawn as a separate 1 pt line in `#FF453B` scaled to the same axis, because swap is an event worth noticing, not a fraction to blend in.
+“Allocated” is GlowTop's resident quantity in §5.2.3: active + wired + compressor pages.
+It is deliberately not Activity Monitor's “Memory Used”. Details explains the formula,
+measurement age, and limitations. A failed swap read is **Unavailable**, distinct from a
+successful zero-byte reading; allocation and pressure remain usable when swap alone fails.
 
-"Resident" in the headline is defined in §5.2.3 and is GlowTop's own quantity, computed from named `vm_statistics64` fields. It is deliberately not Activity Monitor's "Memory Used"; the two will differ and that is expected, not a defect.
+**Memory depth (amended 2026-12-22, §14.9).** Three additions, all supporting quantities:
+memory pressure stays the only health signal (§4.11).
 
-### 4.6 Rows 3 and 4 — six tiles
+- **The process list ranks by footprint.** When any inspectable process reports a physical
+  footprint (§5.5.6), the three rows are the largest by footprint, the bars compare
+  footprints, and the caption reads `Relative memory footprint · not additive`. When none
+  does, the list is ranked by resident size under the caption it has always had. The two
+  figures are never mixed in one list. A process whose memory has been compressed or moved
+  to swap keeps its place, which resident size could not show.
+- **The Swap caption carries a rate while the swap file is in use.** `Swap · 12.4 MB/s` when
+  swap-in plus swap-out is at least 64 KB per second (§5.2.5), and `Swap` otherwise. The
+  quantity beneath it is unchanged: swap in use.
+- **Details gains four paragraphs.** Wired memory; the compressor's ratio when there is one;
+  swap and paging rates in and out; and the five largest processes by the same figure the
+  list uses. The visible list stays at three rows.
 
-Six equal cards, three per row, ≈375 pt each at default width, 150 pt tall.
+### 4.6 Rows 3 to 5: eight tiles
+
+Six equal cards, three per row, ≈375 pt each at default width, at least 180 pt tall.
+Measured headers and footers can increase their row height while preserving a 60 pt plot.
+
+**Eight tiles since 1.3 (amended 2026-12-22, §14.9).** The six tiles of §4.6.1 to §4.6.6
+keep their two rows, their order and their indices. Two more, GPU memory (§4.6.7) and
+Cooling (§4.6.8), form a third row of two equal tiles. A fourth column at the default width
+was set aside: a tile about 276 pt wide wraps a rate headline. Layouts for wider windows
+belong to phase 21 (§14.12).
+
+Six tiles carry a Details control (§4.11): Disks, Network, Energy, Neural Engine, GPU memory
+and Cooling. A Details control puts the title and the headline on separate lines, so a row
+that holds one is at least 190 pt tall, and every row now holds one. A control with nothing
+to show is disabled. It is never hidden, so the header does not move when a reading arrives.
 
 #### 4.6.1 Disks (row 3, position 1) — green `#39FF14`
 
@@ -471,6 +602,16 @@ Six equal cards, three per row, ≈375 pt each at default width, 150 pt tall.
 | Headline | Combined throughput, e.g. `R 12.4 · W 3.1 MB/s` |
 | Chart | 60-second dual-line: read (solid, green), write (dashed 3-2, green at 60 %) |
 | Footer | Device count and busy percentage, e.g. `2 devices · 4.0% busy`. §5.3 sums every `IOBlockStorageDriver` on the machine and its payload is deliberately flat with a `deviceCount`, so naming one volume beside a multi-device total would be wrong rather than merely absent — and the `statfs("/")` read a volume name needs is excluded by §5.3 (phase-03). |
+
+**Details (1.3).** One line per storage device from §5.12, busiest first: the product name,
+`internal`, `external` or `disk image`, the interconnect where the registry states one, and
+the device's read and write rates, e.g. `APPLE SSD AP1024Z (internal, Apple Fabric): read
+4 MB/s, write 210 MB/s.` What the registry does not state is left out and never guessed.
+The headline and footer stay the machine-wide totals above: a list in the footer would
+change the row's height every time a drive went quiet. The control is disabled until a
+per-device reading exists. A driver with nothing in it, such as a card reader with no card,
+is not a device: the footer does not count it and Details has no line for it (§5.3.2,
+§5.3.5).
 
 #### 4.6.2 Network (row 3, position 2) — blue `#0A84FF`
 
@@ -483,14 +624,32 @@ Six equal cards, three per row, ≈375 pt each at default width, 150 pt tall.
 
 Units auto-scale per §4.9. The headline is the only place in the app where two numbers share one line, and the `R`/`S` prefixes carry the distinction because a legend would not fit.
 
+**Footer and Details (1.3).** When §5.12 has identified the primary interface, the footer
+gives the name macOS uses for it, its BSD name, its link speed when the driver reports one,
+and the address: `Ethernet (en0) · 10 Gb/s · 192.168.1.42`. Otherwise it is the footer above.
+Link speeds are base 1000 (`10 Gb/s`, `866.7 Mb/s`), as the industry quotes them, and byte
+rates stay base 1024 (§4.9). Details lists every counted interface from §5.12, busiest
+first, with its link speed and its receive and send rates, and says that GlowTop reads these
+counters and opens no network connection (§2.5). The control is disabled until a
+per-interface reading exists. An interface macOS has no name for (a system tunnel, the
+AirDrop link) gets a line of its own only while it is moving bytes. The idle ones are named
+together in one closing line, so that the port a person is looking for is not buried under
+them: the second reference machine has six such interfaces beside its Wi-Fi.
+
 #### 4.6.3 Energy (row 3, position 3) — yellow `#FFD60A`
 
 | Element | Value |
 |---|---|
 | Title | `ENERGY` |
-| Headline | Package power, e.g. `8.4 W` |
+| Headline | Package power, e.g. `8.4 W`. Where the processor's share is §5.6.3's estimate, a `~` leads it: `~19.7 W` (ruled 2026-12-22, §14.9) |
 | Chart | 60-second single line, yellow, with a 20 % gradient fill |
 | Footer | `Thermals nominal · AC Power` (thermal state from §5.8.4, power source from §5.7.2) |
+
+**Details (1.3).** The total and its parts by channel (`Processor 4.0 W. Graphics 3.0 W.
+Neural Engine 1.00 W.`), memory power beside them when the Mac reports it (§14.1; not part
+of the total), and the scope: the figure covers the chip and not the whole Mac. The power
+supply, storage, fans, ports and attached devices are not in it, which matters more on a
+desktop with a 480 W supply than it did on a notebook.
 
 #### 4.6.4 GPU 0 (row 4, position 1) — blue `#0A84FF`
 
@@ -505,14 +664,14 @@ Units auto-scale per §4.9. The headline is the only place in the app where two 
 
 | Element | Value |
 |---|---|
-| Title | `NPU 0` |
-| Headline | Utilization, e.g. `0.0%`, or `—` when unreadable |
-| Chart | **None.** This tile plots nothing, in either row 4 position — the only one of the six §4.6 tiles with no history line. |
-| Footer | `Apple Neural Engine · 16 cores` |
+| Title | `NEURAL ENGINE` |
+| Headline | Power, e.g. `2.4 mW` or `1.2 W`; unavailable/warming/stale states remain explicit |
+| Chart | None on Summary; measured channel history remains in Power & Freq |
+| Footer | Power from energy readings; Details gives the source and limits |
 
-The Neural Engine is the least reliably readable subsystem on the dashboard (§5.6.4). It is on the Summary pane anyway because when it *is* active — during a local model inference — that is exactly the moment the owner wants to see it, and a tile that reads `—` honestly is still better than no tile.
-
-This tile is **headline-only by design, not by omission.** §5.6.4's path 2 derives utilization from power drawn over a **provisional** 8 W ceiling, and phase-03.1's own record calls the resulting number the least trustworthy on the dashboard. A plotted 60-second history invites the reader to trust its *shape* the way the CPU or GPU chart's shape can be trusted — reading a derived ratio's trend as if it were a measured one — which this tile's own honesty (`—` when unreadable) would then be undercutting. §6.4's ring-buffer table carries no ANE-utilization buffer to match: there is no history to plot, so there is nothing to buffer.
+Low Neural Engine power alone is not a fault. AI work can run on the CPU or GPU, and this
+reading cannot identify an application or workload. There are no utilization or capacity
+claims. Availability depends on the actual channel exposed by this Mac and OS.
 
 #### 4.6.6 Thermals (row 4, position 3) — orange `#FF9F0A`
 
@@ -523,22 +682,59 @@ This tile is **headline-only by design, not by omission.** §5.6.4's path 2 deri
 | Chart | 60-second multi-line: up to 4 sensors, orange at 100 / 75 / 55 / 40 % opacity, hottest at full |
 | Footer | `Nominal thermal pressure` (from §5.8.4) |
 
+#### 4.6.7 GPU memory (row 5, position 1), blue `#0A84FF` (1.3)
+
+On a Mac with unified memory, the question a large workload asks is whether it fits. This
+tile answers with one number against one limit.
+
+| Element | Value |
+|---|---|
+| Title | `GPU MEMORY` |
+| Headline | Memory the GPU holds, e.g. `36 GB` (§5.6.8) |
+| Chart | 60-second single line with gradient fill, one point a second. Plotted as a share of the limit on a fixed 0 to 100 % axis, so the space above the line is the headroom. With no limit reported, the axis scales to the line's own peak, with a floor of 1 GB |
+| Footer | `75.0% of 48 GB limit`; ` · custom` is added when `iogpu.wired_limit_mb` is set. `Limit not reported` when Metal gives none. The share is not capped, so above the limit it reads past 100 % |
+| Details | In use and allocated; the limit and the headroom under it, or how far past it the GPU is; the hand-set limit when there is one, in which case the limit is called what macOS reports and not what it advises; that this memory is wired; that the limit is advice and not a wall; up to three processes by share of GPU time (§5.6.7), labelled as time and not memory; sources; the reading's age |
+
+There is no verdict and no warning colour, in either display mode. The limit is Metal's
+advised working set. A workload larger than the headroom can still load, and macOS then
+makes room by compressing and swapping other memory, which the Memory card's pressure
+reading reports (§4.11). How much is too much depends on what the reader is running, so the
+tile states the two numbers and leaves the judgement to pressure.
+
+#### 4.6.8 Cooling (row 5, position 2), orange `#FF9F0A` (1.3)
+
+| Element | Value |
+|---|---|
+| Title | `COOLING` |
+| Headline | The fastest fan's speed, e.g. `1320 rpm` (§5.11) |
+| Chart | 60-second single line with gradient fill, one point a second, the fastest fan. The axis runs from 0 to the fans' own maximum when the controller states one, so the line's height is the speed against that maximum, from zero. Otherwise it scales to the line's peak, with a floor of 1000 rpm |
+| Footer | `2 fans · 16.0% of range` (the busiest fan's share). `2 fans · stopped` when none is turning. The count alone when the controller states no range |
+| Details | One line per fan: speed, its range and its share of it; what percent of range means, and that it counts from the fan's minimum where the chart counts from zero; any fan left out by §5.11.2's range check; macOS's own cooling state (§5.8.4); sources; the reading's age; and that GlowTop never sets a fan speed |
+
+On a Mac with no fans the tile shows the unavailable mark (§4.8) with the reason
+`unsupported on this Mac`. That is the machine and not a fault, and it does not count
+against the status bar's provider total (§5.12). There is no verdict: a fast fan is the Mac
+doing its job, and the cooling verdict stays macOS's thermal pressure (§4.11). No
+temperature limit is invented to draw headroom against.
+
 ### 4.7 Status bar
 
 A 32-point strip across the bottom of the detail area, background `#0E0E13`, top border 1 pt `#1E1E28`.
 
 | Position | Content | Font |
 |---|---|---|
-| Leading | `Native providers healthy · 1138 processes · Generation 4218` | SF Pro Text 11 pt, `#8A8A99` |
+| Leading | `Readings are current · 1138 processes · Generation 4218` | SF Pro Text 11 pt, `#8A8A99` |
 | Trailing | Wall clock, `HH:mm:ss`, updating every second | SF Mono 11 pt, `#8A8A99` |
 
 "Generation" is the monotonically increasing sample-loop counter (§6.3). It is on screen because it is the cheapest possible liveness indicator: if the generation number stops advancing, the sample loop has died, and no amount of smoothly interpolating meters would reveal that — they would simply hold their last value and look fine.
 
-The health phrase changes with provider state:
+The Technical-mode collection phrase changes with provider state. Current data is not
+itself a verdict on the Mac's health; Simple-mode guidance follows §4.11.
 
 | Condition | Text | Color |
 |---|---|---|
-| All providers returning data | `Native providers healthy` | `#8A8A99` |
+| All providers returning data | `Readings are current` | `#8A8A99` |
+| A provider is warming | `Waiting for readings` | `#5A5A68` |
 | 1–2 providers `.unavailable` | `2 providers unavailable` | `#FFD60A` |
 | 3+ providers `.unavailable` | `5 providers unavailable` | `statusDegraded` (`#FF9F0A`) |
 | Sample loop stalled > 2 s | `Sampling stalled` | `#FF453B` |
@@ -548,6 +744,17 @@ second read of `accentThermal` — the two happen to carry the same value in eve
 preset, but only the token, not the Thermals accent, is what this row draws.
 
 Hovering the health phrase shows a tooltip naming each unavailable provider and its reason (§5.0.5).
+
+**A reading macOS does not supply is not counted** (2026-12-22). Where a provider states that
+the reading does not exist on this Mac, as opposed to a read that failed, the tooltip still
+names it and its reason, but neither this phrase nor Simple mode's status (§4.11) counts it.
+Counted, it would hold the status at "unavailable" for as long as that Mac runs that macOS,
+and a line that never clears tells nobody anything. The one such reason today is §5.6.4's:
+the Neural Engine's counter does not advance on macOS 27. A Neural Engine read that fails for
+any other reason is still counted. Simple mode names the reading in its details as not
+supplied by this version of macOS, and the tile itself still shows the unknown-value
+placeholder (§4.9) with the reason. The reason appears once on that tile, in its state line;
+its footer is empty when there is no reading.
 
 ### 4.8 Empty, warming, and unavailable states
 
@@ -571,7 +778,7 @@ One set of rules, applied everywhere, so that no two panes format the same quant
 | Bytes (size) | Base-1024, 1 decimal at GB and above, 0 decimals below; a trailing `.0` is dropped | `512 KB`, `18.4 GB`, `128 GB` |
 | Byte rate | Base-1024, auto-scaled to keep 1–999 in the mantissa, 1 decimal; `B/s` carries none, a fractional byte not being a thing | `948 B/s`, `12.4 MB/s` |
 | Temperature | 1 decimal, `°C` with a non-breaking space | `37.5 °C` |
-| Power | 1 decimal, `W` with a space | `8.4 W` |
+| Power | 1 decimal, `W` with a space. An estimate (§5.6.3) is led by `~` with no space, and is spoken as "about" | `8.4 W`, `~19.7 W` |
 | Frequency | 0 decimals in MHz below 1000, 2 decimals in GHz at or above | `600 MHz`, `4.05 GHz` |
 | Duration | `1d 4h`, `4h 12m`, `12m 30s`, `30.4s` | |
 | Count | Grouped with thin spaces above 9999 | `1138`, `12 400` |
@@ -585,89 +792,108 @@ The rules are implemented with explicit string math rather than `NumberFormatter
 
 ### 4.10 Display mode — Simple and Technical (1.2)
 
-**Simple is the default; Technical is §4 as specified above, word for word.** Simple changes what
-the dashboard is *called*, never what it reads: `SummaryModel.simplified(frames:previous:)` takes
-the Technical projection and returns a copy with different strings, so every value, series, axis
-and §4.8 state is identical in both modes by construction, and a unit test asserts that equality
-field by field. Toggled from `View › Use Simple Labels` / `Use Technical Labels`, with **no key
-equivalent** (§3.5's letter shortcuts stay exactly ⌘D and ⇧⌘F). Persisted in `UserDefaults` under
-`display.mode`; `GLOWTOP_DISPLAY_MODE=simple|technical` pins it for one launch without writing it
-back, the hook `GLOWTOP_PANE` already establishes for measurement.
+Simple is the default. `View › Use Simple Labels` / `Use Technical Labels` changes the
+presentation, stored under `display.mode`; `GLOWTOP_DISPLAY_MODE=simple|technical` pins a
+single launch. The measurement sources and manual controls are shared. The 2026-10-20
+amendment (§4.11) replaces the original wording-only promise where it preserved misleading
+interpretations.
 
-**The words.** Technical on the left, Simple on the right:
+Simple leads with a window-owned status banner and optional next step, updated at 1 Hz
+across all panes. Memory and cooling use OS pressure; busy CPU, graphics and drives are
+activity descriptions, never faults by themselves. The ten-second activity window uses
+actual observation timestamps and excludes unavailable/stale samples. Previous activity
+labels retain the existing five-percentage-point deadband. Missing important readings
+prevent a whole-Mac health claim and do not hide known memory or thermal pressure.
 
-| Technical | Simple |
-|---|---|
-| `CPU OVERVIEW` | `PROCESSOR` |
-| `TOP CPU PROCESSES` | `BUSIEST APPS` |
-| `MEMORY UTILIZATION`, `20 GB resident / 48 GB` | `MEMORY`, `20 GB of 48 GB in use` |
-| `Reclaimable … · Free … · Swap …` | `Can be freed … · Free … · Spilled to disk …` |
-| `ENERGY` · `GPU 0` · `NPU 0` · `THERMALS` | `POWER DRAW` · `GRAPHICS` · `AI CHIP` · `TEMPERATURE` |
-| meters `CPU` `CLOCK` `TEMP` `GPU` | `CPU` `SPEED` `TEMP` `GRAPHICS` |
-| `R 148.2 · S 22.6 KB/s` (network) | `↓ 148.2 · ↑ 22.6 KB/s`; the footer keeps the interface and address |
-| `14 logical processors · Speed Apple managed` | `10 fast cores · 4 efficient cores` |
-| Disks footer `2 devices · 4.0% busy` | `R reading · W writing · 2 drives` |
-| Energy footer `Thermals nominal · AC Power` | `Plugged in` / `Running on battery` / `Power source unknown` |
-| Thermals footer `Nominal thermal pressure` | `Cooling is keeping up` · `Warming up — still at full speed` · `macOS is slowing things down to cool off` · `macOS is slowing down sharply to cool off` |
-| cluster captions `P` / `E` (§14.10's grid) | `Fast` / `Efficient` |
-| §14.10's titles | `EACH PROCESSOR CORE` · `PROCESSOR, LAST MINUTE` · `MEMORY, LAST MINUTE` |
-| §8.2's `PID`, `CPU %`, `Energy`, `Path` | `ID`, `CPU use`, `Battery use`, `Location` (`CPU use`, not `Processor %`: §8.2's 70 pt column truncates the longer word once the sort chevron takes its share) |
-| `Native providers healthy · 1138 processes · Generation 4218` | one sentence, below |
+Memory's shared interpretation supplies its headline, badge, explanation, accessibility
+value, and historical pressure colors in both modes. The allocation chart remains clearly
+labelled supporting detail. The Neural Engine reports watts or milliwatts in both modes,
+without an activity threshold or percentage. Its Details button explains provenance,
+sampling, freshness and limits. Technical mode retains engineering labels and quantities;
+Simple uses plain-language explanations. The Processes column is `Energy score` in both
+modes, without a percent sign; its visible legend states the relative scale (§8.2).
 
-§8.2's columns are user-reorderable, so the retitling is keyed by column identifier, never by
-position.
+Summary, Performance and Power & Freq expose accessible groups and values independently
+of the painted text. Details controls work with keyboard and VoiceOver. Sampling updates
+values without repeated announcements (§4.11).
 
-**The verdict.** One word per Summary card, bottom-trailing on the footer's line, 10 pt semibold.
-`Normal` is `textSecondary`; anything else takes `warning`, `statusDegraded` or `critical` by
-level. **Never the card's accent** — §4.8's rule that a not-built tile contains no pixel of its own
-accent is asserted against pixels, and a verdict is commentary on a reading, not part of one. A
-card that is not live carries **no verdict at all**: warming, unavailable and stalled look exactly
-as §4.8 specifies in both modes.
+**Core tiers in Simple mode** (amended 2026-12-22, §14.9). On a chip whose tiers are
+performance and efficiency, Simple says `Fast` and `Efficient`, captions the marks `F` and
+`E`, and the processor footer reads `10 fast cores · 4 efficient cores`, word for word as
+1.2 shipped. On a chip with a tier above performance, Simple uses the names macOS gives the
+tiers (`Super`, `Performance`; `6 super cores · 12 performance cores`) and keeps the
+Technical captions. Two grades of "fast" would be this app's wording and not the machine's,
+and their captions would share a letter. The power tile says `Plugged in` on a Mac with no
+battery, and its hover sentence leaves out the clause about battery life (§5.7.2). What
+VoiceOver says for a core is the tier's name in both modes: `Core 13, super`.
 
-Where macOS publishes its own judgement, that judgement is used rather than a threshold of ours:
-
-| Card | Source | Rule |
-|---|---|---|
-| Processor | `CPUSample.total`, mean of the last 10 s of §6.4's buffer | < 60 % `Normal` · 60–85 % `Busy` · ≥ 85 % `Very busy` |
-| Memory | `kern.memorystatus_vm_pressure_level` (§5.2.3) | 1 `Normal` · 2 `Getting full` · 4 `Low on memory`; unreadable → §5.2.3's own pressure fraction at 60 % / 80 % |
-| Temperature | `ThermalPressure` (§5.8.4) | nominal `Normal` · fair `Warm` · serious `Hot` · critical `Critical` |
-| Disks, Graphics, AI chip | utilization, 10 s mean | < 70 % `Normal` · else `Busy` |
-| Network | byte rate | `Active` / `Idle` — never a warning: no byte rate is unhealthy |
-| Power draw | — | **no verdict.** Watts are not good or bad; the heat they cause is, and Temperature already says so |
-
-**The windows are seconds, not sample counts.** §6.2 divides every provider's rate by ten behind
-an occluded window, so a fixed count would average a hundred seconds of history and call it ten —
-a finished build still reading `Very busy` a minute later. `SummaryFrames` carries the active
-divisor and each window is derived from its provider's rate, so "the last 10 s" is 10 s of wall
-clock in both states. The AI chip's mean comes from §6.4's ANE **watts** buffer over §5.6.4's
-provisional ceiling — the same path-2 arithmetic the sample itself used — because §6.4 carries no
-ANE-utilization buffer; when §5.6.4's reading is `nil` the tile keeps its `—` and takes **no
-verdict**, since a live frame is not the same thing as a live reading.
-
-Thresholds carry a **5-point deadband**: a level is entered at its threshold and left only 5 points
-below it, so a load hovering at 60 % does not flip the word every second. The previous verdict is
-the caller's state, handed back into the next projection; projection itself stays pure.
-
-**The sentence** replaces §4.7's leading string in Simple mode. §4.7's three "do not trust the
-screen" conditions keep their precedence and their colour — `Paused — press Space to resume.`,
-`Readings have stopped updating — press ⌘R.`, `N readings are unavailable on this Mac.` — and only
-when everything is sampling does the sentence describe the Mac: `Your Mac is running normally.`,
-or the worst verdict's own sentence, e.g. `Your Mac is hot and is slowing itself down to cool off.`
-A busy processor names the program responsible when one program holds more than half the load
-(`Google Chrome is using most of the processor.`), because that is the reader's next question.
-
-**The verdict shares the footer's line and takes only the width its word measures**, so a footer
-that fits today is not truncated to make room. §4.6.3's and §4.6.6's footers stay unconditional in
-Simple mode, as they are in Technical, in their own plain wording: a real thermal state has to survive §13.7.3's
-blackout, and it does so in both modes.
-
-**Hover explanations.** One plain sentence per Summary card, registered over `cardFrames()` with
-`NSView.addToolTip(_:owner:userData:)` — §14.1's own pattern — and empty in Technical.
-
-**Expert panes are not rewritten.** §14.1, §14.5 and §12 are expert surfaces by nature; Simple mode
-does not paraphrase their contents.
+**The two tiles 1.3 added** (amended 2026-12-22, §14.9). Simple titles them
+`GRAPHICS MEMORY` and `FANS`, keeps their numbers, and gives each a one-sentence
+explanation on hover. Neither carries a verdict in Simple mode (§4.6.7, §4.6.8).
 
 ---
+
+### 4.11 Trustworthy interpretation and accessibility (2026-10-20)
+
+This amendment supersedes the earlier Simple-mode wording-only contract and any conflicting
+memory-pressure, Neural Engine percentage, process-energy, or accessibility wording below.
+The existing panes, visual identity, measured quantities and manual controls remain available.
+
+- **Neural Engine:** report the exact `Energy Model / ANE` energy delta divided by its actual
+  interval as watts or milliwatts. Remove the provisional 8 W ceiling and unverified residency
+  estimate; neither is utilization or available AI capacity. Details include original units,
+  source, interval, age, availability and limitations. Low power alone is not a fault; CPU/GPU
+  AI work and application attribution are outside this reading's coverage.
+- **Memory:** one shared interpretation uses only the kernel's reported dispatch pressure
+  values: 1 normal, 2 warning, 4 critical. Missing/unknown readings never fall back to allocation.
+  Headlines are “Memory is comfortable”, “Memory is under pressure”, and “Memory pressure is
+  high”. Allocation, compression and swap are supporting quantities, drawn without health
+  colors. A separate historical pressure strip preserves each observation's state and gaps.
+  This kernel sysctl is not a promise of a stable SDK interface or Activity Monitor's formula.
+- **Freshness:** timestamp observations and retain unavailable entries as gaps, never zeroes.
+  Reused values retain their original timestamp. IOReport baselines and timestamps advance
+  together; failures and cadence changes rebaseline. Staleness is more than
+  `max(2 seconds, 2 × effective sampling interval)`; valid delta windows are at most
+  `max(5 seconds, 2 × effective sampling interval)`. Existing occlusion sampling reduction stays.
+  Existing numeric charts show recent samples, with gaps for failures; their elapsed span can
+  grow during background sampling. Do not describe a fixed sample count as a measured minute.
+  The DVFS histogram footer reports sample count, and its shares average valid observations.
+  The pressure strip alone explicitly positions observations over the latest elapsed minute.
+- **Overall guidance:** app-lifetime assessment updates once per second across pane changes.
+  A Simple-mode banner states one evidence-backed conclusion and optional low-risk next step.
+  OS memory/thermal pressure determine health; CPU/GPU/disk activity alone is informational.
+  Activity descriptions use actual timestamps over ten seconds. Missing important readings
+  limit the conclusion without concealing known pressure. No unsupported process blame,
+  throttling guarantees, automatic corrective actions, or desktop notifications.
+- **Process energy:** both modes label the existing relative value “Energy score”, without `%`.
+  100 means the largest readable process energy increase in that update; 50 is half that
+  increase. It is neither battery percentage nor watts. Filtering does not renormalize the
+  score; existing sorting is retained. Missing and stale scores are explicitly identified.
+- **Accessibility:** Summary, Performance and Power & Freq expose stable card groups, metric
+  labels, values, units, states and chart summaries. Real Details buttons open accessible
+  popovers, each named after its tile as the tile reads in the current display mode. A closed
+  popover is not written to; it is filled when it opens and refreshed while it is open. Link
+  speeds are spoken as bits and fan speeds as revolutions per minute, and the swap quantity is
+  spoken with the rate its caption shows. Values refresh at most once per second without repetitive announcements, preserving
+  focus and geometry during updates, scrolling and resizing. Long Details text must size its
+  document to its full laid-out height, expose its final paragraph through scrolling, and
+  retain the reading position during live age/status updates. Keyboard focus must reveal a
+  Details button that lies outside a resized pane's visible scroll area.
+
+Verification uses deterministic provider/interpretation fixtures, historical transition and
+gap tests, accessibility-tree self-checks, live keyboard/AX inspection, and visual inspection
+of Simple, Technical and Details. Independently compare memory with read-only `sysctl` and
+`vm_stat`. The existing power capture validates CPU/GPU units, not active ANE accuracy.
+No induced memory pressure, privileged measurement, installation, publication or release is
+part of this change. Record toolchain blockers rather than reporting unrun tests as passing.
+
+Validation follow-through uses Apple's Swift Testing runtime for the complete Core suite.
+Retain every existing test case, its coverage and tolerances, fixtures, and platform skips;
+update expectations only for intentional §4.11 behavior (cadence rebaselining and chart gaps).
+Use a serialized parent suite to preserve the existing ordering assumptions around global
+environment flags and live sampling. A local runner loads the installed Testing macro library
+when required by Command Line Tools, with no substitute XCTest implementation or system-wide
+toolchain changes. Native pane checks remain separate from live keyboard/AX verification.
 
 ## 5 Metric providers
 
@@ -721,6 +947,14 @@ CPU, disk, network, energy, and per-process CPU are all cumulative counters. Uti
 
 This list itself had drifted from the code that is supposed to implement it: `Sources/GlowTopCore/MetricProvider.swift`'s doc comment named `"no readable sensor"`, a string this section has never contained, and omitted `"no matching IOService"`, `"key not present"` and `"kernel call failed: <kern_return_t>"`, which it does. Corrected in phase-03.1's first sub-step (1.1) — a closed vocabulary living in two places that disagree is not closed.
 
+§4.11 adds explicit diagnostic variants: `"IOReport subscription failed; macOS did not provide a reason"`,
+`"IOReport sample failed"`, `"IOReport delta failed"`, `"no valid energy channels or invalid energy delta"`,
+`"value out of range"`, `"ANE channel unavailable on this Mac"`, and
+`"Unrecognized ANE energy unit: <unit>"`. Key and kernel-call failures may name the failing
+key or call. Memory-pressure failures retain the reported errno. `"permission denied"` is
+reserved for an actual access error; a nil private-API result with no diagnostic does not
+establish permission denial.
+
 #### 5.0.6 API risk classification
 
 Every API in this section is tagged:
@@ -766,15 +1000,37 @@ User, system, and idle shares for the overlay chart (§4.4) are computed the sam
 | `performanceCores`, `efficiencyCores` | `Int` | From `hw.perflevel0.logicalcpu` / `hw.perflevel1.logicalcpu` |
 | `timestamp` | `ContinuousClock.Instant` | When the sample was taken |
 
-#### 5.1.4 Core topology — **public**
+#### 5.1.4 Core topology (**public** `sysctl`, **uncertain** device-tree keys)
 
-`sysctlbyname("hw.logicalcpu")`, `"hw.physicalcpu"`, `"hw.perflevel0.logicalcpu"` (performance), `"hw.perflevel1.logicalcpu"` (efficiency). Read once at launch and cached. The `perflevel` keys exist only on Apple Silicon; on failure the provider reports all cores as performance cores and marks the split `uncertain` — it does not fail.
+`HardwareTopology`, read once at launch and cached, describes the machine's core tiers and clusters. Nothing about the tiers is assumed: not how many there are, not what they are called, and not which kernel indices they own.
 
-Kernel index order is P cores first, then E cores, on every Apple Silicon Mac observed. The reference machine reports 14 logical cores as 10 performance + 4 efficiency.
+**Tiers** come from `sysctlbyname`: `hw.logicalcpu`, `hw.nperflevels`, then for each level *N* `hw.perflevelN.name`, `hw.perflevelN.logicalcpu` and `hw.perflevelN.cpusperl2`. Level 0 is the fastest tier. A tier's name is the kernel's own string, lower-cased in sentences (`10 performance, 4 efficiency`). Where `hw.nperflevels` is absent the two classic keys (`hw.perflevel0.logicalcpu`, `hw.perflevel1.logicalcpu`) are read, and a level with no name keeps the name this section gave it before 2026-12 (`Performance`, then `Efficiency`). The `perflevel` keys exist only on Apple Silicon; with none of them, every core is reported as one tier. The reader does not fail.
 
-**Every per-core mark is labeled with its cluster.** Fourteen identical bars, four of which are efficiency cores, misreports load: an E core at 100 % and a P core at 100 % are not the same event, and a viewer who cannot tell them apart reads the wrong thing. The per-core strip (§4.3.2) and the phase-01 spike bars therefore carry a `P` or `E` caption under each mark, derived from the index against `performanceCores`, dimmer for E.
+**The index map** comes from the IOKit device tree. Each child of `IODeviceTree:/cpus` carries `logical-cpu-id`, `cluster-type` and `logical-cluster-id` (`cpu-id` and `cluster-id` are read when the first names are absent). The IOKit calls are public; the property names are conventional and undocumented, hence **uncertain**. The map is used only when it is complete and consistent:
 
-The layout must not *depend* on P-then-E ordering for correctness — the caption is computed from the counts, so a machine that interleaved clusters would mislabel rather than crash, and the fix would be to read the cluster per core rather than infer it. Visual *grouping* (separating the clusters with a gap and a cluster-level aggregate) remains M02 (§14.1); labeling is M01 because it is what stops the misreport.
+1. the nodes name exactly the indices 0 up to `hw.logicalcpu`, each once;
+2. there are as many cluster types as tiers;
+3. each tier pairs with one cluster type that holds exactly that tier's core count. A type whose letter is the tier's own first letter is taken first, which is what separates two tiers of equal size. The rest pair by count, and only when the count is unambiguous. The count is always required, because the device tree's letters need not match `sysctl`'s names on every chip.
+
+One shape is settled before any of that. The kernel orders its performance levels by cluster type, the `P` type first and the `E` type second, whatever the levels are named (`cpu_type_for_perflevel` in XNU's `bsd/kern/kern_mib.c`). On a chip with two tiers whose device tree uses exactly the types `P` and `E`, level 0 therefore takes the `P` cores and level 1 the `E` cores, tiers of equal size included, and the two counts must agree or the map is not used. A tier named Performance does not take the `P` type for sharing its letter: where the top tier is named Super, Performance is level 1 and its cores are the `E` type. Any other shape (three tiers, or a type letter that is neither) is paired by rule 3 as written.
+
+If any of the three fails, the reader falls back to the rule this section stated as fact until 2026-12: tiers occupy consecutive index ranges, fastest first, and `cpusperl2` splits a tier into clusters when it divides the tier evenly. `coreMapSource` says which path produced the map (`device-tree` or `assumed`), so a fallback is visible in `glowtop-probe topology` and is never silent.
+
+**An assumed map is not drawn.** On a chip with more than one tier, an assumed map is a guess about which mark belongs to which tier, and a guess is never shown as a caption. Every core is then drawn in one block with no caption and no dimming, VoiceOver names a core by its number alone, and the tier counts are still stated wherever they are `sysctl`'s own: System Info's `Total cores` row and Simple mode's processor sentence. With one tier there is nothing to guess and nothing changes. A sample read by the pre-2026-12 rule (a fixture or a recording from another Mac, below) is a definition and not a guess; its source reads `legacy` and it keeps its captions.
+
+The earlier text read "Kernel index order is P cores first, then E cores, on every Apple Silicon Mac observed." One Mac had been observed: the first reference machine, which reports 14 logical cores as 10 performance + 4 efficiency. The second (§2.9) carries its slower tier at the low indices, read two ways by `scripts/hardware-recon.sh` on 2026-12-22. Its device tree gives cores 0 to 11 the cluster type `M`, in two clusters of six, and cores 12 to 17 the type `P`. Under load, six busy loops at default priority ran on indices 12 to 17, and the same six under `taskpolicy -b` ran on 6 to 11. `sysctl` names level 0 Super with 6 cores and level 1 Performance with 12, so rule 3 pairs Super with the `P` type and Performance with the `M` type by count, and the map reads `S` for 12 to 17, `P0` for 0 to 5 and `P1` for 6 to 11, with `coreMapSource` `device-tree`. No rule changed to get there: the letter `M` is a third cluster type this section had not seen, and rule 3 never depended on which letters exist.
+
+**Captions and labels.** A tier's caption is the first letter of its name, upper-cased (`P`, `E`, `S`). If two tiers would share a letter, every tier is captioned by level instead (`T0`, `T1`): a caption that cannot tell tiers apart is worse than a plain one. A cluster's label is its tier's caption, followed by the cluster's index within the tier when the tier has more than one cluster. On the first reference machine that is `P0`, `P1`, `E`, unchanged from §14.1.
+
+**Order.** Clusters are presented fastest tier first, then by cluster index, the same in every pane, so a cluster sits in the same place wherever it is drawn.
+
+**Every per-core mark is labeled with its cluster.** Fourteen identical bars, four of which are efficiency cores, misreports load: an E core at 100 % and a P core at 100 % are not the same event, and a viewer who cannot tell them apart reads the wrong thing. The per-core strip (§4.3.2) and the phase-01 spike bars therefore carry a caption under each mark, dimmer for the slowest tier.
+
+**How the panes use it (phase 19).** `CoreLayout` is built from the topology once per projection and is the only thing a view reads about tiers: the caption under each mark, one block of cores per tier, the clusters as groups, the display order, which cores are drawn dimmer, and what VoiceOver says. No view compares an index against a count. The Summary strip (§4.3.2), the Performance grid (§14.10), System Info's `Total cores` row (§9.2) and Simple mode's words (§4.10) all read it. The readings themselves stay in kernel index order; only captions, grouping and position come from the layout.
+
+**A topology is never applied to a sample it does not describe.** The live store attaches this machine's topology to every set of frames. A projection uses it only when it counts exactly the cores the CPU sample carries. Otherwise (a fixture, a recording from another Mac, frames built by hand) the sample is read as every sample was before 2026-12: the first `performanceCores` indices are `Performance`, the rest `Efficiency`. A core that no tier claims still gets a mark, with no caption, in a block of its own, so a layout can never lose a core.
+
+**What this changes on the first reference machine.** Nothing, if its device tree agrees with the order this section used to assume. If the device tree places the efficiency cores at the low indices, the four `E` captions move to the marks that are in fact efficiency cores, and the strip still shows the performance cores first. Which of the two holds is read from `glowtop-probe topology` on that machine; it has not been run there since the reader was written.
 
 #### 5.1.5 Accuracy gate
 
@@ -807,7 +1063,7 @@ All are page counts; multiply by page size for bytes.
 
 #### 5.2.3 Composition — **public**
 
-*Amended 2026-09-21 (1.2):* the sample also carries `kern.memorystatus_vm_pressure_level` (1 normal, 2 warning, 4 critical) — a **public** sysctl, the kernel's own memory-pressure verdict, read for §4.10's Simple-mode verdict only. No figure in §4.5 derives from it, and `nil` when the sysctl is unreadable.
+*Amended 2026-10-20:* the sample carries `kern.memorystatus_vm_pressure_level` (dispatch values 1 normal, 2 warning, 4 critical). This OS-reported kernel sysctl is not a stable documented SDK interface. Its state drives the shared interpretation in §4.11; nil and unknown values stay unavailable/unknown. Allocation never substitutes for pressure.
 
 GlowTop does not reconstruct Activity Monitor's "Memory Used". That formula is undocumented, and a value defined by matching a black box goes wrong on someone else's Mac or at the next point release without anything here having changed. GlowTop's memory figures are defined only from the `vm_statistics64` fields in §5.2.2, which are public and mean what the kernel says they mean.
 
@@ -824,17 +1080,54 @@ total       = sysctl hw.memsize
 
 `hw.memsize` counts a firmware carve-out (about 0.69 GiB on the reference machine) that `vm_statistics64` never reports, so the sum lands under `total` by that margin on every sample; the check is one-sided by design.
 
-**The UI names what the number is.** The Memory card headline reads `66.3 GB resident / 128 GB` and the footer reads `Reclaimable 18.4 GB · Free 43.3 GB · Swap 0 B` (§4.5). It does not use the word "used", because "used" is Activity Monitor's word for a quantity GlowTop is not computing. The card's tooltip states the formula above verbatim.
+**The UI names what the number is.** Memory health leads the card; a separate `Allocated / physical` value reports the resident quantity and physical capacity (§4.5). Compressed, reclaimable and swap have separate labelled values, and Details states the formula above. `swapUsed` is optional: a failed `vm.swapusage` read is nil, displayed as Unavailable and as a gap in swap history, never substituted with zero. Existing numeric serialized samples remain readable.
 
 Comparison against Activity Monitor is **an observation, not a test.** The two numbers are expected to differ, the difference is recorded once in the phase-02 notes as a fact about this machine at that moment, and no gate anywhere asserts a tolerance between them (§13.6).
 
 Swap comes from `sysctlbyname("vm.swapusage")` returning `xsw_usage` — **public** — fields `xsu_total`, `xsu_used`, `xsu_avail`.
 
-Memory pressure is computed as `(wired + compressor) / total` and bucketed: green < 0.60, yellow 0.60–0.80, red > 0.80. These thresholds are **provisional** and are GlowTop's own, not a reproduction of the macOS pressure indicator; the tooltip says so.
+Memory health comes only from the recognized OS pressure state. The former `(wired + compressor) / total` pressure estimate and provisional thresholds are removed. The allocation chart and swap quantity do not determine health (§4.11).
 
 #### 5.2.4 Verification
 
 `glowtop-probe memory` total must equal `sysctl -n hw.memsize` exactly, and its free, active, wired, and compressed page counts must be within 5 % of the corresponding `vm_stat` lines sampled at the same moment — `vm_stat` reads the same `host_statistics64` fields, so this is a check of GlowTop's arithmetic, not of another tool's definition. The memory probe ships in phase-01 alongside the CPU probe so this cross-check happens at the same gate (§13.6).
+
+#### 5.2.5 Paging and swap activity, and the compressor's ratio (**public**)
+
+Added in M04 (§14.12). A count of bytes in swap says how much was ever pushed out. It does
+not say whether the machine is swapping now, which is the thing a reader loading a large
+model needs to see.
+
+| Field | From `vm_statistics64` | Meaning |
+|---|---|---|
+| Page-in, page-out rate | `pageins`, `pageouts` | Pages read from and written to files and the page cache |
+| Swap-in, swap-out rate | `swapins`, `swapouts` | Pages read from and written to the swap file |
+| Compressor ratio | `total_uncompressed_pages_in_compressor` ÷ `compressor_page_count` | How many pages of memory each page of compressor holds |
+
+The four counters are cumulative since boot. Each rate is the difference between two
+readings, times the page size, over the measured seconds between them (§5.0.3). The provider
+is sampled ten times a second and a tenth of a second of paging is noise, so the rates are
+taken over about one second and held between rolls.
+
+- The memory sample is never delayed by this. Until a second reading exists, about a second
+  after the first, the sample carries no activity, and the provider still never returns
+  `.warming`.
+- More than ten seconds between two readings (sleep, a pause) discards the baseline. The
+  reading after the gap carries no activity and the one after that is a rate again. No rate
+  is ever averaged across time nobody sampled.
+- A counter that went backwards is a reset, never a negative rate (§5.0.4).
+- Swap is treated as active at 64 KB per second or more, swap-in plus swap-out. Below that a
+  few stray pages a second are not activity anyone would act on. This threshold decides only
+  whether §4.5's caption shows a rate. It is not a health threshold.
+- The ratio is absent when nothing is compressed, and when it would be below 1, which means
+  the two counts were not read at the same instant.
+
+None of these is a health signal. Pressure remains the verdict (§4.11); these are what a
+reader looks at after pressure has said something.
+
+**Verification.** `glowtop-probe memory` carries the four rates and the ratio. Against
+`vm_stat 1` over the same ten seconds, each summed count agrees within 10 % (§13.6). Both
+read the same kernel counters, so this checks the arithmetic and not the kernel.
 
 ### 5.3 Disk provider
 
@@ -859,6 +1152,8 @@ Rates are `Δbytes / Δseconds` per device, summed across devices for the headli
 
 Every matched service is released with `IOObjectRelease`, and the iterator too. IOKit object leaks in a process that samples 4 times a second are not survivable over an 8-hour session.
 
+**`deviceCount` counts devices, not drivers** (amended 2026-12-22, §14.9). A driver is counted when it has a whole-disk `IOMedia` child with a BSD name. The second reference machine's built-in card reader is a driver with statistics and no media, and counting it made a Mac with two disks attached read `3 devices`. Every driver's counters are still summed, since a driver with no media adds nothing. If no driver's media can be read at all, the count is the number of drivers, as it was before this rule.
+
 #### 5.3.3 Fallback
 
 No matching services → `.unavailable("no matching IOService")`. Statistics dictionary present but missing a key → that field is zero and the rest of the payload is still produced; a missing `Total Time` costs the busy percentage, not the throughput numbers.
@@ -866,6 +1161,26 @@ No matching services → `.unavailable("no matching IOService")`. Statistics dic
 #### 5.3.4 Verification
 
 Write a 1 GB file with `dd if=/dev/zero of=/tmp/glowtop-test bs=1m count=1024` and confirm the write rate tracks within 20 % of `dd`'s reported throughput, then delete the file. The tolerance is loose because the page cache decouples the write syscall from the block-device write.
+
+#### 5.3.5 Per-device detail (**public** interface, **uncertain** keys)
+
+§5.3.2 sums every device into one sample on purpose (§6.4 keeps the ring buffers flat). `StorageDeviceReader` is the same registry walk kept per device, so that an external drive is visible as itself and not as a share of one number. It is a reader, not a provider: it has no `ProviderID`, no ring buffer and no part in §4.7's health phrase, and it is read at 1 Hz by whatever view shows the detail.
+
+For each `IOBlockStorageDriver` that carries a `Statistics` dictionary:
+
+| Field | Source |
+|---|---|
+| BSD name (`disk0`) | `BSD Name` on the driver's `IOMedia` child |
+| Product name | `Product Name` in `Device Characteristics`, on the nearest ancestor that has it (at most six levels up) |
+| Interconnect | `Physical Interconnect` in `Protocol Characteristics` |
+| Location | `Physical Interconnect Location` in `Protocol Characteristics`: `Internal`, `External`, or `File` for a mounted disk image |
+| Bytes read, bytes written | `Statistics`, the §5.3.1 keys |
+
+Rates are `Δbytes / Δseconds` per device, keyed on the BSD name. A device present in only one of the two readings, or whose counter went backwards (unplugged and replaced, §5.0.4), gets no rate for that interval. A location the registry does not state is reported as unknown; it is never drawn as internal. Every registry entry is released on every path, as §5.3.2 requires.
+
+`readDevices()` returns nothing when the registry cannot be walked or no driver carries statistics. The view then shows the §5.3 headline alone.
+
+A driver with no media under it has no BSD name. It is still read, so `glowtop-probe devices` shows it, and it gets no rate and no line in Details: it is a slot, not a device (amended 2026-12-22, §14.9).
 
 ### 5.4 Network provider
 
@@ -882,6 +1197,8 @@ Write a 1 GB file with `dd if=/dev/zero of=/tmp/glowtop-test bs=1m count=1024` a
 
 `freeifaddrs` is called on every path out of the function, including error paths.
 
+*Amended 2026-12-22 (§14.9).* The counters now come from §5.4.5's interface list (`sysctl` `NET_RT_IFLIST2`, `if_data64`), whose byte, packet and error fields are 64 bits wide. The width is not the range: §5.4.3 records what the kernel does to the two byte counters before a program like this one sees them. `getifaddrs` is still walked for the IPv4 address. If the 64-bit list cannot be read, or names no interface, the provider falls back to the `if_data` walk this section describes, which is the 32-bit path every release before this one used. Both sources are public. The sums wrap instead of trapping, so an unexpected counter cannot crash the provider.
+
 #### 5.4.2 Interface selection
 
 Rates are summed across all non-loopback interfaces (skip `lo0`, skip interfaces whose `ifi_ibytes` and `ifi_obytes` are both zero since boot). The footer names the *primary* interface: the one with the default route, read from `sysctl net.route` — or, more simply and equally correctly for the display, the non-loopback interface with the highest cumulative byte total. GlowTop uses the latter; it is tagged **uncertain** as a heuristic, and it is right on any machine with one active network path.
@@ -892,9 +1209,27 @@ The interface's IPv4 address comes from the same `getifaddrs` walk, matching `AF
 
 `if_data` counters are 32-bit on some interface types and do wrap at high throughput — at 1 Gb/s, a 32-bit byte counter wraps in about 34 seconds. The §5.0.4 clamp rule handles it: a decrease produces one `.warming` sample rather than a nonsense spike.
 
+At 10 Gb/s the same counter wraps in about 3.4 seconds, so on a saturated 10 Gb link the clamp would cost a sample every few seconds. §5.4.5's reader exists for that reason, and since phase 19 the headline provider reads its 64-bit counters (§5.4.1). The wrap described here now applies only to the 32-bit fallback.
+
+*Corrected 2026-12-22 (§14.9): the last sentence was wrong.* For a program that is not part of macOS, the kernel cuts both byte counters to 32 bits and rounds them down to 1 KiB before it copies the record out (`sysctl_iflist2` in XNU's `bsd/net/rtsock.c`, which applies it to every caller that is not a platform binary). `netstat` is a platform binary and sees the full values. GlowTop is not, so the counters it reads from the 64-bit list wrap at 4 GiB exactly as the old ones did: every 3.4 seconds on a saturated 10 Gb link. This is read from the public kernel source and has not yet been watched on either reference machine; §5.4.4's check is what shows it.
+
+The reader therefore treats a byte counter that went down as one 32-bit wrap when, and only when, that explains it: the earlier value was below 2^32, the interface states a link rate, and the bytes a single wrap implies are no more than that link could carry in the interval, with a quarter again as margin. The margin and the interval together must also stay below one full wrap, or the reading could hide a second one. Anything else (a counter reset, an interface that went away and came back, a link rate of zero) gets no rate for that interval, as before. Per-interface totals are carried forward by the same differences, from the first reading the app takes, so a wrap moves neither the total nor the choice of primary interface. The 32-bit fallback keeps §5.0.4's clamp, and a switch between the two sources is one warming sample.
+
 #### 5.4.4 Verification
 
 `glowtop-probe network` cumulative byte totals must be within 1 % of `netstat -ib` for the same interface sampled at the same moment.
+
+*Amended 2026-12-22 (§14.9).* Given §5.4.3, the totals agree only on an interface that has moved less than 4 GiB since boot: above that the probe's figure is `netstat`'s modulo 2^32, rounded down to 1 KiB. The check that holds on any interface is the rate: what `glowtop-probe devices` reports for an interface against the difference of two `netstat -ib` readings divided by the seconds between them, within 1 %, taken across a moment when the counter passes a multiple of 4 GiB.
+
+#### 5.4.5 Per-interface detail and 64-bit counters (**public**)
+
+`sysctl(3)` with the MIB `{CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0}` returns the routing socket's interface dump without opening a socket. Each `RTM_IFINFO2` record is an `if_msghdr2` whose `ifm_data` is an `if_data64`: the counters of §5.4.1 at 64 bits, plus `ifi_baudrate`, the link's rate in bits per second. Public, declared in `<net/if.h>`, `<net/if_var.h>` and `<net/route.h>`, and the source `netstat -ib` reads. The buffer is walked by each record's own stated length, and a zero length ends the walk.
+
+`NetworkInterfaceReader` reports, per interface: its name (from the link-level address the record itself carries, and from `if_indextoname` only when that is absent or malformed, so a pass makes no call per interface), whether it is up, whether it is loopback, its link rate, and cumulative bytes, packets and errors in each direction. §5.4.2's counting rule applies unchanged. Rates are `Δbytes / Δseconds` per interface; an interface present in only one reading, or whose counter went backwards, gets no rate for that interval.
+
+What macOS calls each interface (`Ethernet`, `Wi-Fi`, `Thunderbolt Bridge`) and its type come from SystemConfiguration: `SCNetworkInterfaceCopyAll`, `SCNetworkInterfaceGetBSDName`, `SCNetworkInterfaceGetLocalizedDisplayName` and `SCNetworkInterfaceGetInterfaceType`. Public. The query goes to `configd` over Mach and opens no socket, so §2.5 holds. An interface SystemConfiguration does not list is shown by its BSD name alone.
+
+Like §5.3.5, this is a reader and not a provider.
 
 ### 5.5 Process table provider
 
@@ -990,6 +1325,30 @@ tighter than the target's own variation measures the target, not the instrument.
 **PID, never by name** — several processes share a name, and matching on the name compares
 one tool's busiest against the other's idlest namesake, which reads as a total failure.
 
+#### 5.5.6 Physical footprint (**public**)
+
+Added in M04 (§14.12). `ri_phys_footprint` from `proc_pid_rusage`, the call §8.2's energy
+column already makes with `RUSAGE_INFO_V6`. It is the figure Activity Monitor's Memory
+column is built on. Unlike resident size it counts a process's compressed and swapped
+memory, so a process that has been pushed out of RAM still shows its real size.
+
+| Rule | Detail |
+|---|---|
+| Cadence | Read on the first sample, then every fifth sample, and on every sample while the Processes pane has asked for detail (§8.2). Between reads a process keeps its last footprint. This holds the extra cost to one `proc_pid_rusage` per process every five seconds while only Summary is visible (§5.5.4) |
+| Absent | For a process that refuses inspection (§5.5.1), and for a new process until the next read |
+| Never additive | Processes share memory. A sum of footprints is not a system total and is never shown as one |
+| Ranking | §4.5's list uses footprint over the rows that have one. When no row has one, it uses resident size over every row. The two are never mixed in one list |
+| One figure everywhere | The same rule gives a process's memory figure wherever one is shown: §4.5's list, the Processes pane's Memory column and its sort (§8.2, §8.3), Summary's process table (§4.3.3) and the Services pane (§12.1). The measure is taken from the whole snapshot, so a search cannot change what a column means. Read by footprint, a row with no footprint yet shows the unknown-value placeholder (§4.9) and sorts last in either direction |
+
+Resident size stays in the payload and is shown beside the footprint in the inspector
+(§8.6). Until 2026-12-22 it was also the Processes pane's Memory column, so that column and
+§4.5's list could rank a compressed process differently while `View processes` led from one
+to the other. The maintainer ruled the column over to the footprint (§14.9). The cost is
+unchanged: the reading was already taken.
+
+**Verification.** `glowtop-probe process` carries `footprintBytes`. For one long-running
+process it agrees with `footprint -p <pid>` within 5 % (§13.6).
+
 ### 5.6 GPU provider
 
 #### 5.6.1 Data source — **private**
@@ -1027,21 +1386,63 @@ The **uncertain** tag stays: the unprivileged bound and the in-band label agree 
 
 The Energy tile's headline is the sum of the available channels, and its tooltip lists which channels contributed. If the units turn out to be wrong by a constant factor, the tooltip is how that becomes visible rather than silently shipping a plausible wrong wattage.
 
+**Numbered channels** (amended 2026-12-22, §14.9). The second reference machine has no `GPU`, `ANE` or `DRAM` channel. Its `Energy Model` group numbers its parts: `GPU0`, `ANE0` and `DRAM0`, each in `mJ`, beside the same `CPU Energy` in `mJ` and the same `GPU Energy` in `nJ`. Each of the three is therefore read from its exact name when the group has it, and otherwise from that name followed by `0`. That is the whole rule: still an exact match, never a prefix, and `GPU Energy`, `GPU SRAM` and any other index are still never read. `CPU Energy` has no numbered form on either machine. The tooltip and the Neural Engine's source line name the channel that was actually read. Before this, the provider found `CPU Energy` alone on that machine and reported the Neural Engine as absent.
+
+**A counter that stands still** (amended 2026-12-22, §14.9; measured the same day, §14.12). On the second reference machine, on macOS 27.2, the group's millijoule counters do not advance for this project's probe. `glowtop-probe power-sources` read them once a second for 25 s at rest and 25 s with six cores fully busy. Every one of them returned a delta of zero in all 50 seconds: `CPU Energy`, the cluster and core channels under it, `GPU0`, `ANE0`, `DRAM0` and the rest. The one channel that moved was `GPU Energy`, the nanojoule channel this section set aside above. The two public monitors that read macOS 27 (mactop and macmon) describe the same thing and put it down to an entitlement Apple's own tools hold; that cause is theirs and is not verified here. Before this rule the tile read 0 W on that machine.
+
+A processor that is running the sampler has used energy, so a `CPU Energy` delta of zero over a whole interval is a counter that did not move. It is never reported as 0 W. The rule:
+
+1. **The counter moved**, in this interval and the one before it: every channel is read as this section has always read it. This is the first reference machine on macOS 26, unchanged, and the histograms below are never opened there.
+2. **The counter did not move.** Processor power is the histogram estimate below. Graphics is `GPU` or `GPU0` if it moved, and otherwise `GPU Energy`, converted by its own unit label and never added to the other. The Neural Engine and memory have no reading, with the reason `Neural Engine energy counter is not advancing on this macOS` (§5.6.4): a counter that stands still cannot be told from a part that is idle, and 0 W would be a guess. The headline is the processor estimate plus graphics.
+3. **The counter moved after standing still** for longer than the interval it moved in. How much of the missing energy such a catch-up holds has not been measured, so the histograms answer for the interval as in rule 2. Only where there are no histograms is the reading the stretch's energy over the stretch's length, and then only for a stretch that began at a movement: the first movement after a baseline marks where the next stretch begins and is not reported.
+4. **No histograms and no movement.** The last reading is returned with its own time, so §4.8 marks it stalled by the usual rule. Past 60 s the provider is unavailable, with the reason `CPU energy counter is not advancing`.
+5. A Mac's counter is taken to stall from launch on macOS 27 or later, and on any Mac from the first interval in which it does not move.
+
+**The histogram estimate.** The power-management group (`PMP`, or `PMP0`, `PMP1` for each die) has a subgroup `Energy` with one histogram for each CPU cluster and one for each cluster's SRAM rail: `PACC`, `MACC0`, `MACC1` and the same names followed by ` SRAM` on the second reference machine, beside `AGX` and `AGX AFR` for graphics. Each has 32 states, and each state is a power bin: `2W` up to `64W` for a cluster, `0.250W` up to `8.000W` for a rail. A state's value is a count of readings, in the unit `events`. All of this is read off that machine; none of it is documented.
+
+- **The cadence.** A cluster that is busy for a whole second gives the same number of readings every second: 111,999 in 25.4845 s with six cores loaded, which is 4394.8 a second. 72 MHz divided by 2^14 is 4394.53, and that is the constant used. A cluster that is off part of the time gives fewer in proportion: at rest the same cluster gave between 3 and 232 a second, and a cluster that was off gave none.
+- **The arithmetic.** Each reading counts as the middle of its bin, a label being taken as the bin's upper edge and the first bin as starting at zero. Power over an interval is the sum of those, divided by the readings a block powered for the whole interval would have given:
+
+```
+watts = Σ (bin middle × readings in the bin) / (4394.53 × seconds)
+```
+
+  Processor power is the sum over every cluster histogram, the rails included. The bare `PMP` group is read where it carries the clusters, and every per-die group where it does not.
+- **Why not the mean of the readings.** The two public monitors take the mean of the labels over the readings there were, with the first bin counted as zero. That is what a block drew while it was on. It was checked against the one part that still has a live counter, graphics, over the 20 seconds in which both moved. In the 17 seconds with more than 100 readings this section's estimate was 1.06 to 1.19 times `GPU Energy` (median 1.13); in the 3 seconds with 30 to 40 readings it was 1.7 to 1.8 times. The mean of the readings was 13 to 37 times the counter in the first group and over 100 times in the second. In the other 30 seconds both read nothing.
+- **What it read.** Processor, at rest: 0.50 to 0.96 W over 25 seconds, median 0.71. With six cores busy: 18.82 to 19.54 W, median 19.32. Graphics, from `GPU Energy`: 0.18 W while the display was changing and 0 after.
+- **What it is not.** It is an estimate and is marked as one. A bin is 2 W wide, so a block that idles near the bottom of its first bin reads high by up to a watt for the time it is on. The cadence was measured on one machine: where a histogram holds over 5 % more readings than the cadence allows, there is no estimate, and where no cluster histogram holds a single reading there is none either, since the processor was on. It ran on that machine as provider code for the first time in the baseline of 2026-12-22 and printed 0.90 W at rest (§13.1.14). It has not been laid against `powermetrics`, which is the one instrument that would confirm the constant and which only the maintainer runs (§13.6).
+- **How it is marked.** The sample carries `cpuEstimateSource`, naming the histograms, and carries nothing in that field when the counter was read. The Energy tile's Details say `Processor about 19.5 W, estimated`, say why, name the parts with no reading, and give the histograms as the source. The headline is led by `~` (`~19.7 W`) on the Energy tile and on Power & Freq's Package Power card, where the `CPU` entry of the footer carries it too and the counted entries do not. Details give the total as `about 19.7 W`. VoiceOver says "about". Ruled by the maintainer on 2026-12-22 (§14.9); a reading that was counted carries no mark anywhere.
+
 #### 5.6.4 Neural Engine — **private**, **uncertain**
 
-The ANE appears in IOReport's `Energy Model` as an energy channel on all recent Apple Silicon, but a *utilization* channel is not reliably present. GlowTop's NPU tile therefore shows:
+Read the exact `ANE` channel from IOReport's `Energy Model` group when available. Convert
+its reported J/mJ/uJ/nJ energy delta to joules and divide by the actual sample interval to
+obtain average watts. The app reports watts/milliwatts, not utilization, available capacity,
+or activity bands. The prior 8 W normalization and unverified residency inference are removed.
 
-1. ANE residency, if a residency channel is found; otherwise
-2. ANE power normalized to a **provisional** ceiling of 8 W, presented as a percentage with a tooltip stating "derived from ANE power"; otherwise
-3. `—`.
+The energy probe's `aneUtilization` field is removed. `aneWatts` is retained, alongside
+source, original energy delta/unit, interval, and unavailable reason. A missing/unsupported
+channel does not become zero. Display small positive readings in milliwatts rather than
+rounding them to a false zero. An unspecified private-API refusal is unavailable with an
+unknown cause, never an invented permission denial. Reused readings retain their timestamp.
 
-This is the least trustworthy number on the dashboard and the specification says so on the tile itself. The core count in the footer comes from the SoC identification (§9.2), not from IOReport.
+Where the group's counters do not advance (§5.6.3, measured on macOS 27.2) the Neural Engine
+has no reading: the tile is unavailable and says `Neural Engine energy counter is not
+advancing on this macOS`. A delta of zero from a counter that is standing still is not a
+Neural Engine at rest, and it is not shown as 0 W.
 
-On the reference Mac, IOReport carries exactly five groups — `AMC Stats`, `CPU Stats`, `Energy Model`, `GPU Stats`, `PMP` — with no ANE group and no residency channel, so path 1 never fires here and path 2 (power over the provisional 8 W ceiling) is what ships. Path 1's search is implemented anyway, for hardware that has one. Confirmed live (phase-03.1): under a Vision-inference controlled load, `aneWatts` rises sharply (rest median ≈ 0.001 W, loaded median ≈ 2.37 W) while `gpuWatts` does not move with it — the inference lands on the ANE on this Mac, not the GPU.
+Details disclose private API stability, missing per-app attribution, and that this excludes
+CPU/GPU AI processing. Historical Vision-load observations showed ANE power changing on one
+Mac; that is directional evidence, not independent calibration or workload attribution.
+The tracked independent power capture validated CPU/GPU units only, not active ANE accuracy.
+
+**The core count** (amended 2026-12-22, §14.9) comes from one table in `NeuralEngine`, keyed on the chip's brand string, and both the Summary tile's footer and System Info's row read it. The table had been written out twice and ended at the M4 family. It gains the M5 Max (16, as reported for the second reference machine and not measurable through any interface this app reads). A chip the table does not list reads `Apple Neural Engine` with no count in the footer and the unavailable mark (§4.8) in System Info; before this amendment its footer was blank. A count is never inferred from a family name.
 
 #### 5.6.5 Range checks
 
-Every IOReport-derived value is validated before it reaches the UI: utilization must be 0.0–1.0 (values outside are clamped and the sample is marked `uncertain`), power must be 0–200 W (outside → `.unavailable` for that sample), residency deltas must be non-negative (negative → `.warming`, per §5.0.4).
+Every IOReport-derived value is validated before it reaches the UI: utilization must be 0.0 to 1.0 (values outside are clamped and the sample is marked `uncertain`), power must be 0 to 1000 W (outside → `.unavailable` for that sample), residency deltas must be non-negative (negative → `.warming`, per §5.0.4).
+
+The power bound was 0 to 200 W until 2026-12-22 (§14.9). It exists to catch a unit wrong by orders of magnitude, the failure §5.6.3 records, and not to describe any one machine. 200 W was a laptop's ceiling and sat below the second reference machine's 480 W supply, so the heaviest CPU and GPU load there could have turned the Power tile unavailable. 1000 W is above any supply a Mac ships with and still three orders of magnitude below a milliwatt figure read as watts. The value is a proposal recorded under §14.12's open rulings.
 
 #### 5.6.6 Chip identification — **public**
 
@@ -1059,6 +1460,22 @@ Every IOReport-derived value is validated before it reaches the UI: utilization 
 
 This is a per-device accounting API repurposed for a per-process reading it was not designed to publish, so the tag is **uncertain** in addition to **private**, and the column is expected to be the least stable one on the Processes-adjacent card if a future macOS changes `AppUsage`'s shape.
 
+#### 5.6.8 GPU memory (in-use figure **private** and **uncertain**, limit **public**)
+
+On a unified-memory Mac the GPU takes its memory from the pool everything else uses, and what it holds is wired: it cannot be compressed or swapped. On a machine that runs large local models this is the reading that says whether a model fits, so it is read against a limit and never shown alone.
+
+- **In use.** `In use system memory` in the `PerformanceStatistics` dictionary of the `IOAccelerator` registry service, in bytes, with `Alloc system memory` beside it when present. This is the service §5.6.6 already reads. The key names are undocumented, so they are confirmed per machine by `glowtop-probe gpumem --keys`, which lists every numeric key the dictionary carries.
+- **Limit.** `MTLDevice.recommendedMaxWorkingSetSize` from Metal, read at the first sample and again whenever the override below changes value, so a limit raised while GlowTop is running is not shown against the figure from launch. Public, and documented as an approximation of how much memory the device can use with good performance. No Metal device, or a value of zero, means no limit is shown and no fraction is computed.
+- **Override.** `sysctl iogpu.wired_limit_mb`. Zero is the system default. A value above zero means the operator changed the limit by hand, and the reading says so. GlowTop reads this key and never writes it.
+
+The share of the limit is in-use divided by limit, floored at zero and not capped: the GPU can hold more than Metal advises, and a share of 104 % is the reading that matters most. Headroom is the limit less what is in use, floored at zero, and above the limit the reading gives the amount over instead. The chart's axis still ends at 100 % (§4.6.7).
+
+Fallback: private APIs disabled (§13.7.3) gives `.unavailable("private APIs disabled")`; no `IOAccelerator` service gives `"no matching IOService"`; a dictionary without the in-use key gives `"key not present"`, and the allocated figure is not promoted into its place. The reader has no delta state and never returns `.warming`.
+
+Two things are not established here and are recorded by `scripts/hardware-recon.sh` so they can be read off the machine: whether Metal's limit follows `iogpu.wired_limit_mb` when the operator raises it, and whether the two key names above are the ones the second reference machine's driver uses.
+
+Creating a Metal device loads the Metal framework into a process that did not otherwise use it. Phase 18 ships the reader and its probe only. The cost to the app's resident memory is part of phase 22's gate 9 reading (§13.7.9), taken before any release carries this reading.
+
 ### 5.7 Energy provider
 
 #### 5.7.1 Power figures
@@ -1070,6 +1487,8 @@ See §5.6.3 — the energy numbers come through IOReport and are **private**; th
 `IOPSCopyPowerSourcesInfo()` and `IOPSGetProvidingPowerSourceType()` from IOKit's IOPowerSources, which is public and documented. Yields `AC Power` or `Battery Power`, plus, on a laptop, charge percentage, time-to-empty, and cycle count from the power-source dictionary keys (`kIOPSCurrentCapacityKey`, `kIOPSTimeToEmptyKey`, etc.).
 
 The Energy tile footer's second half (`· AC Power`) comes from here and is reliable even when the wattage is not.
+
+*Amended 2026-12-22 (§14.9).* A Mac with no battery and no UPS lists no power source at all, and the reader used to return nothing there, so the footer showed the unavailable mark (§4.8) and Simple mode said `Power source unknown`. The reader now falls back to `IOPSGetProvidingPowerSourceType()`, which this section already named and the code had never called, and reports `AC Power` with `hasBattery` false and no charge, time or cycle figures. Simple mode reads `Plugged in` and its hover sentence drops the clause about battery life (§4.10).
 
 ### 5.8 Thermal provider
 
@@ -1084,6 +1503,8 @@ If both fail: `.unavailable("unsupported on this Mac")`, the Temp meter and Ther
 
 **Path 2 is deferred, not implemented, in phase-03.1.** Path 1 yields sensors on this Mac — 52 pass §5.8.2's filter — so path 2 would be a code path no hardware in this project can execute, and an untested branch is wrong the first time it runs. The stated fallback this section needs is already met by path 1's own `.unavailable("unsupported on this Mac")`. This reverses, and path 2 ships, the first time a Mac is added to this project where path 1 yields nothing.
 
+M04 opens the SMC for the first time, for fan speeds (§5.11) and not for temperatures. Path 2 stays deferred on the same reasoning: whether path 1 yields sensors on the second reference machine is recorded by `scripts/hardware-recon.sh`, and path 2 is written only if it does not.
+
 #### 5.8.2 Sensor selection
 
 Sensor names are SoC-specific and undocumented. GlowTop reads every matching sensor, filters to those reporting **0–120 °C** (anything outside is a sensor whose units are not Celsius, or is not a temperature at all), and:
@@ -1092,9 +1513,13 @@ Sensor names are SoC-specific and undocumented. GlowTop reads every matching sen
 - The Thermals chart shows the four hottest sensors as separate lines.
 - Sensor display names are the raw sensor names, truncated to 12 characters. Prettifying undocumented names invents meaning that is not there.
 
+**A calibration reference is not a temperature** (amended 2026-12-22, §14.9). A sensor whose name's last word is `tcal` is listed with the rejected sensors and is never the headline. Phase-03.1 recorded `PMU tcal` on the first reference machine as a constant 51.82 °C that won the maximum whenever the die was cooler, and left it in, because one machine was not enough to call a reading a constant. The second machine reports the same name at 51.82 °C in every sample while its die sensors read 30 to 34 °C at rest, so its Thermals tile and Temp meter would have shown 51.8 °C and never moved. The same value on two different chips, at rest and under load, is a reference value and not a measurement. The match is on the whole last word, so no other sensor is caught. On the first machine the headline now follows the die sensors below 51.82 °C as well as above it. Confirmed on the second machine by its second recon: the headline read 33.0 and 32.2 °C with `PMU tcal` among the rejected.
+
 #### 5.8.3 Meter scale
 
-The Temp meter's 40 segments span **0–110 °C**, so one segment is 2.75 °C. Above 100 °C the lit segments switch from the thermal accent to red `#FF453B` regardless of theme, because at that point the color is information, not decoration.
+The Temp meter's 40 segments span **0–110 °C**, so one segment is 2.75 °C. It retains the
+thermal accent at every temperature. OS thermal pressure determines the separate cooling
+verdict (§4.11); a raw sensor value does not establish a fault or throttling rate.
 
 #### 5.8.4 Thermal pressure — **public**
 
@@ -1123,6 +1548,17 @@ The Clock meter reads one number, summed across the P clusters. **§14.1's pane 
 
 State frequency tables come from the IOKit device tree (`voltage-states5-sram` and siblings on the `pmgr` node) — **private** and **uncertain**, since the encoding is undocumented and differs across SoC generations.
 
+*Amended 2026-12-22 (§14.9).* The frequency field's unit is checked and no longer assumed. A table whose largest raw value is at or above 100,000,000 is read as Hz, because as kHz it would be 100 GHz or more; every other table is kHz. Every table measured on the first reference machine is far below that line and decodes as before. The channel names and table keys this section pins (`ECPU`, `PCPU`, `voltage-states1`, `voltage-states5`) are still the only ones read: whether the second reference machine uses them is a question for `scripts/hardware-recon.sh`, and no rule for other names is written until its output exists (§14.12). What a column is called, and where it sits, no longer depends on the channel's letter (§14.1).
+
+*Amended 2026-12-22, after the recon (§14.9, §14.12).* The second reference machine's subgroup carries `MCPU0`, `MCPU1` and `PCPU` (and the `MCPM*` and `PCPM*` accounting channels, never read). `PCPU` is its six super cores; `MCPU0` and `MCPU1` are its twelve performance cores, which its device tree calls type `M`. The provider read `PCPU` alone, labelled it `PCPU` and gave it no core count. Four rules replace the pinned names:
+
+1. **A cluster channel** is one letter, `CPU`, and then nothing or exactly one digit. `ECPU`, `PCPU` and `PCPU1` are still the first machine's three, and no `*CPM*` name fits.
+2. **Core counts** come from the per-core channel names when those give every cluster channel a count, which is the first machine, unchanged. Otherwise they come from §5.1.4's device tree: a channel's letter is the cluster type, and its digit is the cluster's position among that type's cluster ids, lowest first. A partial answer is not used. The second machine's per-core names (`MCPU05`, `PCPU3`) are not in the form the first machine's are, so its counts are the device tree's: 6, 6 and 6.
+3. **Tables.** `E` and `P` channels keep their pinned keys, tried first. A cluster those do not answer is given a table by scanning the `pmgr` node's `voltage-states<N>-sram` keys for a table that rises strictly, starts at 300 MHz or above, ends between 2 and 10 GHz and holds exactly that cluster's count of active states. The clusters of one letter are answered together: as many such tables as clusters pair in key order, and several keys holding one and the same table answer every cluster with the first. Anything else is ambiguous, and so are two letters asking for the same count; the cluster then has no table, which is §14.1's unavailable column. Only the `-sram` keys are scanned: on the second machine the plain keys hold the same states as 65,536,000 divided by the frequency in MHz, which is not a frequency table. Its `voltage-states22-sram` and `voltage-states23-sram` are identical, 15 states from 1344 to 4380 MHz; its graphics tables stop at 1620 MHz and are never candidates.
+4. **The headline** is still the `PCPU*` channels against `voltage-states5`. On both machines that is the fastest tier against its own ceiling: 4512 MHz on the first, 4608 MHz on the second, where it is now the super cores' speed.
+
+A channel whose letter is neither `E` nor `P` carries its own name as its label until §14.1 has paired it with a tier, so nothing is ever shown as `M0`. **Confirmed on the second machine** by its second recon (2026-12-22, §14.12): `MCPU0` and `MCPU1` report 15 active states each, `glowtop-probe frequency` prints three clusters of six cores labelled `S`, `P0` and `P1`, read against `voltage-states5-sram`, `22-sram` and `23-sram`, with ceilings of 4608, 4380 and 4380 MHz.
+
 #### 5.9.2 Maximum frequency
 
 The Clock meter's full scale is the highest frequency in the P-cluster's state table. If the table is unreadable, fall back to `sysctlbyname("hw.cpufrequency_max")` — **uncertain**, because on Apple Silicon this key is frequently absent or returns 0. If both fail, the meter is unavailable.
@@ -1148,10 +1584,97 @@ Frequency unavailable → the Clock meter shows all segments unlit and its label
 | Connections | 14.5 | `libproc` (`proc_pidfdinfo`) | **public** (sparsely documented) | Pane shows `Unavailable on this Mac`; not counted in §4.7's health phrase (samples only while visible, by design) |
 | Installed Apps | 14.3 | `Bundle` / `Security` / `FileManager` | **public** | Scan reports what it could read; an unreadable bundle is a row, not an omission |
 | Disk Space | 14.6 | `FileManager` volume keys (`getattrlist`/`statfs`) / `FileManager` enumerator | **public** | Volume row shows `—`; an unreadable directory is a drawn `Locked` rectangle with `—`, never a low number; not counted in §4.7's health phrase (a one-shot read, by design) |
-| System info | 9 | sysctl / IOKit | **public** | Individual rows show `—` |
+| Core topology | 5.1.4 | `sysctl` `hw.perflevelN.*` / device tree `cpus` | **public** / **uncertain** keys | Falls back to the assumed order and says so (`coreMapSource`) |
+| Storage devices | 5.3.5 | IOKit `IOBlockStorageDriver`, per device | **public** iface / **uncertain** keys | Per-device detail absent; the §5.3 headline is unaffected |
+| Network interfaces | 5.4.5 | `sysctl` `NET_RT_IFLIST2` / SystemConfiguration | **public** | Per-interface detail absent; the §5.4 headline is unaffected |
+| GPU memory | 5.6.8 | `IOAccelerator` registry / Metal | **private**, **uncertain** / **public** | GPU memory shows the unavailable mark (§4.8); GPU utilization is unaffected |
+| Fans | 5.11 | `AppleSMC` user client | **private** | Fan speeds show the unavailable mark (§4.8); thermal pressure is still shown |
+| System info | 9 | sysctl / IOKit | **public** | Individual rows show the unavailable mark (§4.8) |
 
-**The acceptance criterion this table exists to state:** with every **private** provider forced to `.unavailable` (a debug flag does exactly this, §13.7.3), GlowTop must launch, run for 30 minutes, animate at full frame rate, and show correct CPU, memory, disk, network, and process data, with four tiles reading `—`. If that is not true, a private API has become load-bearing and the design is wrong. Connections and Installed Apps are outside this table's `.unavailable`-under-the-flag criterion in one respect: both read only public APIs, so §13.7.3's flag does not touch them, and gate 3 (phase-12, 5.2) states that both stay live under it rather than going dark. Disk Space (§14.6, phase-13) is the third such pane and carries the same expectation.
+**The acceptance criterion this table exists to state:** with every **private** provider forced to `.unavailable` (a debug flag does exactly this, §13.7.3), GlowTop must launch, run for 30 minutes, animate at full frame rate, and show correct CPU, memory, disk, network, and process data, with four tiles reading the unavailable mark (§4.8). If that is not true, a private API has become load-bearing and the design is wrong. Connections and Installed Apps are outside this table's `.unavailable`-under-the-flag criterion in one respect: both read only public APIs, so §13.7.3's flag does not touch them, and gate 3 (phase-12, 5.2) states that both stay live under it rather than going dark. Disk Space (§14.6, phase-13) is the third such pane and carries the same expectation.
 
+Since 1.3 the count is six: with private APIs off, the GPU memory and Cooling tiles (§4.6.7, §4.6.8) show the unavailable mark as well, and the Disks and Network tiles keep their per-device and per-interface detail, which is public (§5.12).
+
+### 5.11 Fan reader (M04)
+
+#### 5.11.1 Data source (**private**)
+
+The System Management Controller, through its IOKit user client: `IOServiceGetMatchingService` for `AppleSMC`, `IOServiceOpen`, then `IOConnectCallStructMethod` with selector 2 and an 80-byte request structure, once to read a key's size and type (command 9) and once to read its bytes (command 5). The three IOKit calls are public. The selector, the structure and every key name are in no public header. The reader is read-only: it sends no write command and has no code path that could.
+
+| Key | Meaning |
+|---|---|
+| `FNum` | Number of fans |
+| `F<i>Ac` | Fan *i*, current speed in RPM |
+| `F<i>Mn`, `F<i>Mx` | Fan *i*, minimum and maximum speed in RPM |
+
+A value is decoded by the type the controller reports for its key: `flt ` (little-endian 32-bit float), `fpe2` (big-endian unsigned 14.2 fixed point), `ui8 `, `ui16`, `ui32` (big-endian unsigned). Any other type is not a number this reader understands and reads as absent. It is not guessed at.
+
+The request structure mirrors the C layout field for field, and its size and field offsets are checked before any call is made with it. A toolchain that laid it out differently would make every read garbage, so in that case the reader makes no call at all. The same offsets are a unit test (§13.5 item 11).
+
+This is the third private interface in the project, after IOReport and IOHIDEventSystem, and it is held to §5.0.6's rules: wrapped so that failure is `.unavailable`, off under `GLOWTOP_DISABLE_PRIVATE=1` (§13.7.3), and never required for the rest of the app to run. The connection is opened once, on first use, and closed when the reader goes away.
+
+#### 5.11.2 Range checks and fallback
+
+A speed outside 0 to 12 000 RPM is a decoding error and not a fast fan. That fan is left out of the sample and its index is reported in `rejected`, so a garbage reading is visible in the probe. A fan's share of its range is its speed above the minimum divided by the width of the range, clamped to 0.0 through 1.0. It is absent when the controller states no usable range: a percentage of a guessed range is never shown.
+
+| Condition | Result |
+|---|---|
+| Private APIs disabled | `.unavailable("private APIs disabled")` |
+| No `AppleSMC` service, a refused open, or a failed structure check | `.unavailable("no matching IOService")` |
+| `FNum` absent, or fans counted but no speed key answers | `.unavailable("key not present")` |
+| `FNum` is not a finite number from 0 to 255 | `.unavailable("value out of range")`. Checked before the number is converted, which would otherwise stop the app on a value an integer cannot hold |
+| `FNum` is zero | `.unavailable("unsupported on this Mac")`. A Mac with no fans has none; that is the machine and not a fault |
+
+The reader has no delta state and never returns `.warming`.
+
+#### 5.11.3 Verification
+
+`glowtop-probe fans` prints one sample a second. No unprivileged system tool reports fan speed, so there is no value cross-check (§13.6.1). The check is direction under a sustained load, and the fan count against the hardware's own.
+
+### 5.12 Detail readings in the app (M04)
+
+Phase 18 built four readers and their probes and left the panes alone. This section is how
+their readings reach the Summary pane.
+
+| Reading | Reader | Shown in |
+|---|---|---|
+| Fan speeds | §5.11 | Cooling tile (§4.6.8) |
+| GPU memory | §5.6.8 | GPU memory tile (§4.6.7) |
+| Per-device storage rates | §5.3.5 | Disks tile's Details (§4.6.1) |
+| Per-interface network rates | §5.4.5 | Network tile's footer and Details (§4.6.2) |
+
+**One pass a second.** The 1 Hz loop (§6.3) makes one pass over all four readers after its
+providers, on the same task and off the actor, like every other read. The per-device and
+per-interface rates are differences between two passes over the measured seconds between
+them. The first pass, and the first pass after a gap too long to be one interval, yields no
+rates (§5.0.3). Interface names are resolved through SystemConfiguration only when the set
+of counted interfaces changes, which is when one is attached or removed.
+
+**These are sidecars, not providers.** The provider contract's states apply to the two that
+have a tile (live, warming, stalled, unavailable with a reason from §5.0.5), but none of the
+four is counted in §4.7's provider total or in §4.11's assessment. A Mac with no fans is not
+a degraded Mac, and a status bar that said so would be wrong on every fanless model. The
+flat 4 Hz disk and network samples of §5.3 and §5.4 are untouched: their headlines, their
+histories and their cost are what they were.
+
+**History.** Sixty seconds at one entry a second for the fastest fan's speed and for the
+bytes the GPU holds (§6.4). A pass that could not read a value appends a gap, never a zero.
+When more than two intervals pass between two passes, one gap entry is appended first, so a
+covered window or a pause is a break in the line and never a straight segment across time
+nobody sampled.
+
+**Lists.** The latest per-device and per-interface lists are kept. A pass with no baseline
+leaves the previous list in place, because one empty second would blank a Details popover
+someone is reading.
+
+**Cost.** Per pass: one registry walk over `IOBlockStorageDriver`, one `sysctl` over the
+interface list, one registry read of `PerformanceStatistics`, and §5.11.1's keys for each
+fan. Its measured cost on the second reference machine is owed to phase 22 (§14.12) and is
+not asserted here.
+
+**Privacy.** The per-interface list keeps names, link speeds and byte rates. It keeps no
+IP address and no hardware address, and none is displayed beyond the one address §5.4
+already shows.
 ---
 
 ## 6 Rendering model
@@ -1246,6 +1769,11 @@ compositor does for free:
 - On each new sample the crop is animated to its new value over the sample interval with a
   linear `CABasicAnimation`. The render server interpolates; the app sets two properties per
   bar, ten times a second, and does nothing at all on the other fifty frames.
+- Textures are cached by geometry, accent, scale and glow. The cache holds at most 96 and is
+  emptied when it is full (1.3). A strip mark is a new texture at each new width (§4.3.2),
+  so without the bound a window dragged across a large display would add two for every
+  half point and keep them for the life of the app. Every layer holds its own image, so
+  emptying the cache changes nothing on screen.
 
 `contentsRect` is in the unit coordinate space of the contents image, whose origin is its
 top-left, so revealing the bottom fraction `v` means `CGRect(x: 0, y: 1 - v, width: 1,
@@ -1321,7 +1849,7 @@ not, and stating what each one governs is the whole resolution:
 | Ceiling | Governs | Value | Fails when |
 |---|---|---|---|
 | **Latency** (this section) | Time to produce one frame, from tick to submitted | **≤ 4 ms** of the 16.67 ms budget | A frame misses vsync and the eye sees a stutter |
-| **Cost** (§13.1) | CPU consumed per wall-clock second, **the app process** | **≤ 35 %** of one core (§13.1.11) | The monitor is a meaningful fraction of what it is monitoring |
+| **Cost** (§13.1) | CPU consumed per wall-clock second, **the app process** | **≤ 35 %** of one core (§13.1.11); 25 % on the second reference machine (§13.1.14) | The monitor is a meaningful fraction of what it is monitoring |
 
 The missing sentence, which made them look like a contradiction: **§6.9 silently assumed
 that per-frame work lands on the CPU.** Under that assumption 4 ms per frame at 60 Hz is
@@ -1394,7 +1922,7 @@ status rendered in the palette's own colour is not a status.
 | `accentKernel` | `#FF453B` | `#1F7A1F` | `#B37A00` | Kernel series on the CPU chart |
 | `accentClock` | `#FF3B30` | `#33FF33` | `#FFB000` | Clock meter |
 | `warning` | `#FFD60A` | `#FFD60A` | `#FFD60A` | Degraded status, 60–80 % pressure |
-| `critical` | `#FF453B` | `#FF453B` | `#FF453B` | > 80 % pressure, > 100 °C, kill confirmation |
+| `critical` | `#FF453B` | `#FF453B` | `#FF453B` | OS critical memory or thermal pressure, kill confirmation |
 | `statusDegraded` | `#FF9F0A` | `#FF9F0A` | `#FF9F0A` | Status bar, 3+ providers unavailable (§4.7) |
 | `glowOpacity` | `0.55` | `0.75` | `0.70` | Glow strength (0–1) |
 | `glowRadius` | `6.0` | `8.0` | `8.0` | Glow blur radius in points |
@@ -1470,23 +1998,31 @@ Toolbar: a search field (leading, 240 pt), a live process count (center, `1138 p
 | PID | 60 pt | trailing | SF Mono 11 | Process ID |
 | Name | flexible, min 180 pt | leading | SF Pro Text 11 | Executable name; 16 pt icon from `NSWorkspace` when the process has a bundle |
 | CPU % | 70 pt | trailing | SF Mono 11 | §5.5.2, one decimal, may exceed 100 |
-| Memory | 90 pt | trailing | SF Mono 11 | `pti_resident_size`, §4.9 byte formatting |
+| Memory | 90 pt | trailing | SF Mono 11 | §5.5.6's figure: `ri_phys_footprint` where the snapshot has one, `pti_resident_size` where it has none; the unknown-value placeholder for a row with no footprint yet. §4.9 byte formatting |
 | Threads | 60 pt | trailing | SF Mono 11 | `pti_threadnum` |
 | User | 110 pt | leading | SF Pro Text 11 | Resolved from the process UID via `getpwuid` |
-| Energy | 70 pt | trailing | SF Mono 11 | `ri_energy_nj` delta, relative impact 0–100, or `—` |
+| Energy score | 110 pt, min 105 | trailing | SF Mono 11 | `100 × process energy delta / largest readable delta`, no percent sign, or `—` |
 | Path | flexible, min 200 pt | leading | SF Pro Text 11 | `proc_pidpath`, truncated with a head ellipsis |
 
 Row height 20 pt; alternating row backgrounds `#101017` and `#0D0D13`; selected row `#1C2A1C` with the CPU accent as a 2 pt leading bar.
 
 Column widths and visibility persist under `UserDefaults` key `processes.columns`.
 
+The visible Energy score legend states that 100 is the highest measured process this update.
+50 means half that reported increase; scores need not sum to 100, filtering does not change
+the denominator, and AC versus battery does not change the scale. This is neither watts nor
+battery percentage. Unknown or all-zero denominators show `—`; stale scores are labelled.
+The header, accessible cells, and read-only inspector explain the same scale.
+
 ### 8.3 Sorting
 
-Click a header to sort; click again to reverse. Default: CPU % descending. The sort indicator is a 8 pt chevron in `textSecondary`.
+Click a header to sort; click again to reverse. Default: CPU % descending. The sort indicator is a 8 pt chevron in `textSecondary`. Summary's Memory **View processes** action supplies a one-shot Memory-descending request, clears the filter and prior selection, and updates the sort indicator before projecting. A separate pending PID still supports Services/Connections Show Process; both requests are consumed before the visibility poll guard so repeated visits cannot leave a request parked.
 
 Sort is stable — rows with equal values keep their previous relative order, which stops the large block of 0.0 % processes from reshuffling every second.
 
-Sorting is applied after each 1 Hz refresh, and rows animate to new positions over 250 ms (§4.3.3). Rows entering the table fade in over 250 ms; rows leaving fade out over 250 ms before their space closes, so a process exiting is visible rather than a silent gap.
+The Memory sort orders by the column's own figure (§5.5.6); a row with no figure sorts last in either direction, as an unknown CPU share does.
+
+Sorting is applied after each 1 Hz refresh, and this full Processes table animates rows to new positions over 250 ms. Summary's compact layer-drawn list uses direct stable-slot placement instead (§4.3.3). Rows entering the table fade in over 250 ms; rows leaving fade out over 250 ms before their space closes, so a process exiting is visible rather than a silent gap.
 
 ### 8.4 Search
 
@@ -1531,7 +2067,7 @@ The log is append-only, never rotated by the app in M01 (it grows by roughly 100
 
 ### 8.6 Inspector
 
-Double-clicking a row (or ⌘I) opens a detail sheet: full path, arguments where readable, parent PID with the parent's name, start time and elapsed run time, UID and user name, thread count, resident and virtual memory, cumulative user and system CPU time, cumulative disk bytes read and written, and the process's architecture.
+Double-clicking a row (or ⌘I) opens a detail sheet: full path, arguments where readable, parent PID with the parent's name, start time and elapsed run time, UID and user name, thread count, memory (footprint where the row has one, then resident and virtual size), cumulative user and system CPU time, cumulative disk bytes read and written, and the process's architecture.
 
 Read-only in M01. Arguments come from `sysctl KERN_PROCARGS2`, which fails for processes owned by other users; those show `—` rather than an error.
 
@@ -1741,7 +2277,7 @@ not agree with `launchctl list homebrew.mxcl.redis` (0/1 agreement); after, it r
 | PID | When running, from the correlation above; else `—` |
 | Domain | `User`, `System`, `Daemon` |
 | Program | Executable path |
-| CPU / Memory | For running services, from §5.5's snapshot |
+| CPU / Memory | For running services, from §5.5's snapshot. Memory is §5.5.6's figure, the one the Processes pane shows for that process |
 
 Sorted by Status (running first), then Label. Search filters on Label and Program.
 
@@ -1760,8 +2296,8 @@ No start, stop, load, or unload in M01 — same reasoning as §10.3. `Reveal in 
 | Metric | Limit | Measured how |
 |---|---|---|
 | Idle CPU, **whole system** (Summary visible, machine otherwise idle) | n/a — documented, not gated (§13.1.9) | Whole-system CPU-time delta, app running vs closed (§13.1.1) |
-| Idle CPU, **GlowTop process** (Summary visible, machine otherwise idle) | **≤ 35 %** of one core | `scripts/overhead-harness.sh` app CPU-time delta; scope ruled app-process (§13.1.10), cap derived §13.1.11 |
-| Resident memory, **GlowTop process**, Summary pane visible at 1440×900 | **≤ 210 MB** | `ps -o rss` (KB); limit 215040. `scripts/overhead-harness.sh`'s `rss` column. Scope and cap both ruled 2026-09-01, derivation in §13.1.12 |
+| Idle CPU, **GlowTop process** (Summary visible, machine otherwise idle) | **≤ 35 %** of one core on the first reference machine, **≤ 25 %** on the second | `scripts/overhead-harness.sh` app CPU-time delta; scope ruled app-process (§13.1.10), cap derived §13.1.11. The second machine's cap was ruled 2026-12-22, derivation in §13.1.14 |
+| Resident memory, **GlowTop process**, Summary pane visible at 1440×900 | **≤ 210 MB** on the first reference machine, **≤ 130 MB** on the second | `ps -o rss` (KB); limits 215040 and 133120. `scripts/overhead-harness.sh`'s `rss` column. Scope and cap both ruled 2026-09-01, derivation in §13.1.12. The second machine's cap was ruled 2026-12-22, derivation in §13.1.14 |
 | Resident memory after visiting every pane | n/a — documented, not gated (§13.1.12) | Same instrument; **295.60 MB** measured, and it does not fall back — `PaneHostView` rebuilds a pane on return but the walk's peak is retained state, §3.3 |
 | Frame rate (Summary pane) | **≥ 95 %** of the display's own refresh (§13.7.8) | In-app counter (§6.7), 60-second average. RENDER-02's original ≥ 55 fps amended to this 2026-08-28; unmet through M01, **met in phase-09** — 120.00 fps on a 120 Hz panel, three rounds, spread 0.00 (§13.1.13) |
 | Frame rate (occluded) | n/a — display link paused | `NSWindow.occlusionState` |
@@ -2604,6 +3140,221 @@ contract included — was not touched, proved by `git diff --stat main..HEAD --
 Sources/GlowTopCore/` printing nothing across the phase. `scripts/overhead-harness.sh` was
 read in every wave and edited in none. The 95 % threshold stands.
 
+#### 13.1.14 The second reference machine: the method, and the record
+
+No reading in §13.1.1 to §13.1.13 was taken on the second reference machine (§2.9, §14.12),
+and none is carried over to it. This section is the method and the record. The record was
+filled on 2026-12-22 from one run of `scripts/studio-baseline.sh` on that machine. Until
+that run every row of it said `Not yet read`, and nothing outside this section and §14.12
+is to be read as measured there.
+
+**What differs about the readings.**
+
+| | First machine | Second machine |
+|---|---|---|
+| Display rate, and gate 8's pass line | 120 Hz, 114.0 fps | 60 Hz as reported, 57.0 fps. The harness prints the rate the app read and the line computed from it; neither is typed in |
+| The size gate 9 is read at | 1440 × 900 | The same, so the two machines' readings sit side by side. A second arm at the size the window opens at is recorded, not gated |
+| Gate 9's caps | 35 % of one core, 210 MB | 25 % of one core, 130 MB, ruled 2026-12-22 after the readings (below). Until that ruling the first machine's caps applied here too |
+| Power line in the record | Battery or AC | AC only. §13.6's on-battery row does not apply to a Mac with no battery and is recorded as not applicable |
+
+**The instrument was changed before the first reading, not after one.** §13.7.1 records
+three instruments caught reporting a bottleneck as a success. The harness as it stood would
+have produced a void reading on this machine in two ways: it pinned screen 0, and it
+measured whatever window it was given, so a window the screen could not hold at the asked
+size was reported under its arm's name. As of 2026-12-22:
+
+1. A reading whose window is not the size its arm names is refused. Its row says `VOID`
+   and carries no number, it enters no median, and the run exits 2.
+2. `SCREEN` selects the display. It was fixed at 0.
+3. The summary prints the frame rate beside the display's own rate and 95 % of it.
+4. A reading whose window nobody could see is refused the same way: the app said it was
+   occluded at launch, reported no frame in the measurement window, or reported a frame as
+   not visible. A display that slept or a screen that locked used to be measured as a
+   window that cost almost nothing, which is the void the lessons log records for
+   2026-09-04.
+5. A run that is interrupted stops the app it launched, by pid. `scripts/pane-cost.sh` does
+   the same, and refuses a window that did not take `SIZE`.
+
+How the app, ws, machine and rss columns are computed is unchanged, and a run with no new
+variable set does what it did, so every earlier reading still means what it meant.
+`scripts/pane-cost.sh` and `scripts/rss-profile.sh` take `SCREEN`, and the first takes
+`SIZE`; each defaults to the value it had fixed.
+
+A measured run also saves no window frame (§3.1). Before, the harness's arm size became the
+frame every later launch restored, which on this machine would have hidden the first-launch
+size from the person measuring it.
+
+**`scripts/studio-baseline.sh`.** One run, no `sudo`, about 90 minutes, unattended after
+its first minute. It builds, runs the unit suite with no skips, runs gate 12, takes three
+samples from every probe, reads the size the window opens at, runs the harness at 1440 × 900
+and at that size, then makes the two 30-minute runs. It writes
+`docs/measurements/<date>-baseline.md` and judges nothing: each number sits beside its
+gate, and the rulings are the maintainer's.
+
+Five things about how it runs, each added after a review of the script and before its
+first run. The report is written under `build/`, which git ignores, and reaches `docs/`
+only after it has been checked for the machine's identifiers, so a run that stops early
+leaves nothing there; `scripts/hardware-recon.sh` now does the same, and keeps its scratch
+files inside the repository. The serial number and hardware UUID must be readable before
+anything is measured, and addresses are collected at the start and again at the end. The
+run holds a `caffeinate -d -i` assertion of its own for as long as it lives and changes no
+power setting. Gate 7 is ten readings a minute apart, and says `not measured` when the
+process had ended or `lsof` is missing, where an empty listing used to be written down as
+zero rows. And each 30-minute run reports what the app itself said about being seen, with
+whether the screen was locked at the end.
+
+A sixth, added before the first run. Both scripts build with the SDK that `GLOWTOP_SDK`
+names when it is set, as `scripts/test-local.sh` does (§13.5), and each report names the SDK
+it was built with. The reason is the one the October validation met: the macOS 27 SDK that
+comes with the Command Line Tools alone could not load `SwiftUIMacros`, and the second
+machine runs macOS 27. When a build fails and its log names `SwiftUIMacros`, the script
+prints the command that selects each other SDK installed with the Command Line Tools.
+Neither script picks an SDK itself: which SDK a reading was built with is the maintainer's
+choice, and the report states it.
+
+*What it measures:* the gates' readings on one machine in one sitting, from one commit,
+which the report names. *What would make a reading meaningless:* someone using the Mac
+during the run, since ambient load is recorded and not controlled (§13.7.1); and a window
+frame saved by an earlier session, which changes the second arm's size, so the report
+prints the size it used. *What it does not do:* look at the window. Gate 3's requirement
+that the public tiles read correctly while the private ones show the unavailable mark
+(§4.8), and §13.6's cross-checks, stay a person's job, and the report says so.
+
+**The record.**
+
+| Reading | Gate | On the second machine |
+|---|---|---|
+| Unit suite with no skips | 4 | 659 tests in 60 suites passed, none skipped |
+| Native self-check | 12 | `selfcheck: PASS`: 210 lines passing, none failing |
+| Frame rate at 1440 × 900, against the display's own rate | 8 | 59.0 fps median, spread 0.2, three rounds. The display reported 60 Hz, so the line is 57.0 |
+| App CPU at 1440 × 900, median and spread | 9 | 20.00 % of one core, spread 1.00, three rounds. The cap was 35 % when this was read and is 25 % since the ruling below |
+| Resident size at 1440 × 900 | 9 | 122.30 MB, spread 1.00, three rounds. The cap was 210 MB when this was read and is 130 MB since the ruling below |
+| The same three at the size the window opens at | recorded, not gated | At 2048 × 1269 points: 58.9 fps (spread 0.2), 19.97 % of one core (spread 0.10), 122.40 MB (spread 0.40) |
+| Network rows, ten readings over ten minutes | 7 | 0 rows at most, across ten readings a minute apart. The gate is 0 |
+| Alive at 30 minutes, and resident growth | 10 | Alive. 119.8 MB at 30 s and 122.8 MB at 30 minutes: 2.5 % growth against a line of 10 % |
+| Alive at 30 minutes with the private readers off | 3 | Alive, and 57.0 fps median, which is the 57.0 line with nothing to spare. The half of the gate that needs a person at the window was done by the maintainer later the same day (below) |
+
+**The run behind the record (2026-12-22).** Report
+`docs/measurements/2026-12-22-baseline-060342.md`, made by the maintainer, at commit
+`784970f`. macOS 27.2 (26B118), built with the 26.5 SDK through `GLOWTOP_SDK`, on AC power.
+The window opened at 2048 × 1269 points on a 60 Hz display with a 5120 × 2880 backing store.
+The debug build was clean with warnings as errors and the release build completed (gate 1).
+The harness exited 0, so no reading was void. In each 30-minute run the app reported itself
+unoccluded at launch and visible in every frame-rate line (1780 and 1777 of them), and the
+screen was not locked at the end. The window opened at 2048 × 1269 although the last launch
+before this run, the final arm of the dry run's harness, had been at 1440 × 900: a measured
+run saved no window frame (§3.1), which until this run was reasoned from the code and not
+observed.
+
+Beside the gated figures the same run recorded these, none of them gated:
+
+| Reading | Value |
+|---|---|
+| Machine-wide CPU with the app not running | 111.37 % of one core, spread 19.76. The Mac was not idle: this is the ambient load §13.7.1 says is recorded and not controlled |
+| Machine-wide CPU with the window up | 144.80 % at 1440 × 900 (spread 23.43), 140.02 % at 2048 × 1269 (spread 31.63) |
+| WindowServer | 5.08 % with no window (spread 4.00), 22.38 % at 1440 × 900 (spread 7.55), 27.17 % at 2048 × 1269 (spread 1.20) |
+| Resident growth inside a harness round | 1.90 % at 1440 × 900, 2.30 % at 2048 × 1269 |
+| The 30-minute run with every reader on | 20.3 % of one core over the run, 58.5 fps median |
+
+**What the probes printed in the same run.** Three samples of each, the last shown.
+`glowtop-probe energy` printed 0.90 W with `cpuEstimateSource` naming `PMP0 Energy` and
+its six cluster channels, 0 W of graphics from `GPU Energy`, and no Neural Engine reading
+with the reason given. That is §5.6.3's estimate running on that machine as provider code
+for the first time: before this run its arithmetic had only been applied to the second
+recon's dump. The `npu` subcommand, a moment apart, printed 2.26 W from the same source. The
+hottest sensor was a die sensor at 30.8 °C; `PMU tcal` at its constant 51.82 °C and a
+sensor reading of -9202.9 °C were both rejected (§5.8.2). Two fans at 1000 and 999 rpm of a
+1000 to 3625 rpm range. A GPU memory limit of 55,662,788,608 bytes. Two disks with rates,
+the empty card reader not among them (§5.3.5).
+
+**Four things the record does not show.**
+
+1. **Gate 3's frame rate is on its line, not above it.** 57.0 against 57.0, and the app
+   prints the rate to one decimal place. The same build with every reader on read 58.5
+   over its own 30 minutes and 59.0 in the harness. Why the run that does less work read
+   lower is not established. The blackout run came second, the two 30-minute runs carry no
+   ambient-load column, and the per-second lines are in the raw logs on that machine and
+   not in the report. Nothing is tuned in response to one reading.
+
+   The maintainer read the raw logs the same day. In five-minute blocks the run with every
+   reader on held a mean of 58.3 to 58.6 fps throughout, with 11 to 19 seconds in each
+   block under 57. The blackout run's first ten minutes were as good or better (58.9 and
+   58.7, with 5 and 13 seconds under 57). From its tenth minute to its end it read 55.3 to
+   55.9, with 184 to 232 seconds in each block under 57. So the readers being off did not
+   lower the rate from launch: something changed ten minutes in and stayed. Whether that
+   was the Mac or the app in that state is not known, and a second blackout run is what
+   would tell. A full 60 was reached in 218 of 1780 seconds with every reader on and in 134 of 1777 in the
+   blackout run.
+2. **No reading reached the display's full rate.** 59.0, 58.9 and 58.5 of 60 are all
+   inside gate 8's line, and each is one to one and a half frames a second short, where
+   the first machine read 120.00 of 120 (§13.1.13). The cause is not established either.
+3. **The frequency probe's line is cut.** The report keeps the first 900 characters of a
+   probe's line, which for `frequency` is the first cluster only: `S`, six cores, a
+   4608 MHz ceiling. The reader's source did not change between the second recon, which
+   printed all three clusters (§14.12), and this commit.
+4. **Two gates are a person's.** Gate 3's half was done the same day and is recorded after
+   this list. Still open: gate 5's cross-checks (§13.6). The gate 3 half is the one that
+   says the public tiles read correctly while the private ones show the unknown-value
+   placeholder (§4.9). The report lists both as still to do by hand, with a look at the
+   Summary pane at the size it opens at and `glowtop-probe devices` beside `netstat -ib`
+   during a large transfer (§5.4.3).
+
+**Gate 3's by-eye half, and the first look at the app on that display (2026-12-22).** The
+maintainer sent two screenshots of the Summary pane, in Simple mode, from the baseline's
+build. With `GLOWTOP_DISABLE_PRIVATE=1`: memory, processor, disks, network and the process
+table showed live figures, and the six tiles and three gauges that depend on private readers
+(graphics, graphics memory, power draw, temperature, fans, Neural Engine; speed, temperature
+and graphics gauges) showed the unknown-value placeholder with `Unavailable · private APIs
+disabled`. That is the half of gate 3 no script reaches. With every reader on: the wide
+profile's two rows of four tiles, the per-core strip as six `S` then twelve `P` in clusters,
+`6 super cores · 12 performance cores`, power draw as `~2.1 W`, 29.1 °C, two fans at
+1002 rpm, and graphics memory against a 51.8 GB limit.
+
+Three things the screenshots showed that are not as they should be. The Disks tile's footer
+read `1 drives`; fixed, it now says `1 drive`. The Neural Engine tile gave its reason twice,
+in its body and its footer. And the status line read `Some readings are unavailable or not
+current` with every reader on, because the Neural Engine has no reading on this macOS
+(§5.6.4), so on this machine that line never clears. The maintainer ruled both the same
+day, and both are fixed: the reason is given once, and a reading macOS does not supply is
+not counted by the status line (§4.7). A third screenshot, after a rebuild at commit `048068d`,
+shows all three as built: the status reading `No signs of memory or cooling pressure in
+current readings.`, the Neural Engine's reason once with an empty footer, and `1 drive`.
+The maintainer's word on it: "looks good". A screenshot is one moment: it is not §13.6's cross-check of any figure.
+
+**Gate 9's caps on this machine: the derivation and the ruling.** When the record was
+filled the caps were 35 % of one core and 210 MB, both derived from the first machine's readings at 120 Hz
+(§13.1.11, §13.1.12). This machine read 20.00 % and 122.30 MB. Both are under those caps by
+so much that the app could cost half as much again here and still be under them, which is
+the reason to ask whether they catch anything on this machine. The method those two
+sections used is the highest median across the independent readings plus one full spread.
+
+| | Highest median | One spread | Sum | Rounded as the earlier figure was |
+|---|---|---|---|---|
+| App CPU | 20.00 % | 4.06 | 24.06 % | **25 %** (34.85 became 35) |
+| Resident size | 122.30 MB | 1.00 | 123.30 MB | **130 MB** (206.90 became 210) |
+
+Two things about this derivation are thinner than the ones it copies. There are two
+harness runs on this machine and not three, and the other one is the dry run of the same
+day at commit `cd27e07`, before the power estimate was written (19.68 %, spread 4.06;
+121.40 MB, spread 0.30). And the two earlier derivations did not agree on which spread to
+add: §13.1.11 added the spread of the reading with the highest median, §13.1.12 the widest
+spread seen. The table adds the widest, because the dry run's 4.06 was read under heavier
+ambient load (224.60 % machine-wide against 144.80 %) and a cap has to hold on such a day.
+Adding the record run's own spread of 1.00 instead gives 21 %, which the 30-minute run's
+20.3 % already comes within a point of.
+
+Four options were put to the maintainer with that arithmetic: 25 % and 130 MB; the first
+machine's 35 % and 210 MB kept for both machines; 21 % and 125 MB; and a ruling after a
+third harness run.
+
+**Ruling: Connor took the first, 2026-12-22. On the second reference machine gate 9's caps
+are 25 % of one core and 130 MB.** The first machine's caps are unchanged. Like §13.1.12's
+and unlike §13.1.11's, these caps were derived from readings already taken, and the
+derivation is stated so that it can be checked against the numbers. Against the ruled caps
+the record run reads 20.00 % of 25 % and 122.30 MB of 130 MB. A row elsewhere that borrows
+the 210 MB figure for a different reading (§13.6's Disk Space row) is not changed by this
+ruling: no such reading has been taken on the second machine.
+
 ### 13.2 Where the budget goes
 
 At 60 Hz with the Summary pane visible, the sampling cost is: CPU + memory at 10 Hz (2 syscalls × 10/s), disk + network at 4 Hz, GPU + frequency at 2 Hz, processes + energy + thermals at 1 Hz. Total, roughly 40 syscalls per second plus one ~840-process enumeration per second (measured, §5.5.4).
@@ -2655,6 +3406,11 @@ Recorded here because each one was identified in advance and has a specific coun
 
 In `GlowTopCoreTests`, no window, no display link, no run loop:
 
+Run the complete suite with `scripts/test-local.sh` (Apple Swift Testing, §4.11).
+`GLOWTOP_SDK` optionally selects a compatible installed SDK without changing system settings.
+Also run `GLOWTOP_DISABLE_PRIVATE=1 scripts/test-local.sh --filter PrivateAPITests` to
+exercise the explicitly conditional private-API path in its own process.
+
 1. **Tick math.** Synthetic `host_processor_info` arrays with known deltas produce known utilizations. Include: all-idle (0.0), all-busy (1.0), a 30/70 user/idle split, and a wrapped counter (current < previous → `.warming`).
 2. **Core count.** `perCore.count == sysctl hw.logicalcpu`.
 3. **Short interval.** Two samples 10 ms apart return the previous value, not a divide-by-near-zero result.
@@ -2664,6 +3420,17 @@ In `GlowTopCoreTests`, no window, no display link, no run loop:
 7. **Byte formatting.** Every row of §4.9's table is a test case.
 8. **Theme decoding.** A theme JSON missing a token decodes with that token defaulting; a malformed hex value falls back without throwing.
 9. **Unavailable propagation.** A provider stub returning `.unavailable` results in a UI-facing state of `unavailable`, never `0.0`.
+10. **Core topology (§5.1.4).** From fixture levels and device-tree nodes: a two-tier chip whose slower tier sits at the low indices; a chip with no efficiency tier (6 + 12 in three clusters); two tiers of equal size; a device tree that is short, has the wrong sizes, or names an index twice (each falls back and is flagged `assumed`); no `perflevel` keys at all; four clusters across three tiers; two tiers of one size paired by the kernel's order and not by a shared letter; the kernel's two types with counts the levels do not have.
+11. **Fan reader (§5.11).** The request structure's size and offsets; key and type codes; every numeric type's decoding, a NaN and a wrong length included; two fans with and without a stated range; zero fans; a missing count key; an implausible speed rejected by index; a fan count no integer could hold refused before it is converted.
+12. **GPU memory (§5.6.8).** In use against a limit; an override of zero is no override; over the limit reads past 100 % and leaves no headroom; the limit is read again only when the override changes; no limit means no fraction; a missing in-use key yields nothing.
+13. **Per-device storage (§5.3.5).** Rates per device, busiest first; a new or reset device gets no rate for one interval; a zero interval; an unstated location is unknown and not internal.
+14. **Per-interface network (§5.4.5).** Rates per interface, with names; loopback and silent interfaces are not counted; a counter past 2^32 is an ordinary number; a new or reset interface gets no rate; an empty or malformed routing buffer ends the walk. Since §5.4.3's correction: a counter that fell by one 32-bit wrap is read through it when the link could have carried that much, and gets no rate when it could not; carried totals rise through a wrap and restart on a reset; the names read from the live table's own records equal `if_indextoname`'s, which is the one check of that record layout CI can make; a name field that is not a plain name is refused.
+15. **Tiers in the panes (§5.1.4, §14.1, §4.10).** From fixture topologies: the classic pair reads word for word as before, in both display modes; a chip with no efficiency tier is never captioned or spoken as efficiency; display order puts the fastest tier first when it holds the highest kernel indices; captions follow an index map that is not in tier order; three tiers in four clusters; a single tier is not dimmed; a sample with more or fewer cores than the topology loses no core; a topology that does not match the sample is ignored. For the frequency columns: classic channels keep their labels and order; channels whose letters are not tier names are relabelled by core count; an unknown count or a tier count that does not match gives no column a tier's letter, and shows the channel's own name unless the channel letters are the tier letters; two tiers of one size are paired by the kernel's order. An assumed index map on several tiers captions and dims nothing and still states the counts; a count of one is not called cores. Also here: the power bound at 1000 W (§5.6.5), a Mac with no battery (§5.7.2), the one Neural Engine table (§5.6.4), a frequency table in Hz (§5.9.1), and the network provider's 64-bit composition with a counter crossing 2^32 (§5.4.1).
+16. **Readings in the panes (§4.6.7, §4.6.8, §5.2.5, §5.5.6, §5.12).** Paging and swap rates from fixture counters: pages times page size over seconds; a counter that went backwards and a zero interval yield nothing; the first second carries no activity and the sample is not delayed; rates are held between rolls; a long gap restarts the baseline. The compressor ratio and its two absent cases. The process list ranked by footprint, by resident size when no footprint exists, and never by a mix. The swap caption with and without a rate. The two tiles live, waiting, unavailable and stopped, with and without a limit or a range, and their axes. The network footer with and without an identified interface; device labels with every combination of missing registry fields. Simple titles and the absence of a verdict. The store: one history entry per pass, a failed read as a gap, a break after unsampled time, a kept list, and a provider total that does not count any of this.
+17. **Layout rules for a large display (§3.1, §4.3.2).** The first-launch frame for a 5K, a 6K and a very large display, a laptop panel, a screen smaller than the default, a second display with its own origin, and a screen frame that is not usable. The strip's marks for eighteen cores in three clusters and fourteen in two, with every offset; one cluster; more cores than the width holds; the half-point step; nothing to draw; an empty cluster. The runs of a display order against a cluster list, including an order that interleaves clusters and a core no cluster names.
+18. **Rules read off the second reference machine (§5.3.2, §5.3.5, §5.6.3, §5.8.2, §5.9.1, §4.6.2).** Each from that machine's own recon output. Its three `voltage-states` tables decode to 4608 and 4380 MHz from the device tree's bytes; its reciprocal and graphics tables are never candidates; its three cluster channels are accepted and its six accounting channels are not; its core counts come from its device tree and a partial tree answers nothing; the scan pairs `MCPU0` and `MCPU1` with tables 22 and 23 and the columns read `S`, `P0`, `P1`; an ambiguous scan answers nothing; the first machine's clusters are answered by their pinned keys with no key scanned. `GPU0`, `ANE0` and `DRAM0` are read where the exact names are absent, the exact name wins, and no other name is matched. A counter that moves every sample is reported every sample; a stalled one is held and then read over the whole stretch; the first movement after a baseline is an anchor; a negative delta is invalid. `PMU tcal` is never kept and the hottest die sensor is the headline. A driver with no media gets no row and is not counted. Idle interfaces with no name share one line. The power histogram's bins and which channels are a cluster's.
+19. **Power where the counters do not move (§5.6.3).** From the second reference machine's own second of load and second of rest. The cadence is the one measured. A busy cluster reads the middle of its bins; a cluster that is mostly off reads in proportion; a cluster that is off reads zero. The estimate is within a quarter of the one live counter over the same second, and the mean of the readings is over ten times it. More readings than the cadence allows, bins that do not rise, and an unusable interval give no estimate. The frozen reading sums the six cluster histograms and none of the graphics ones (19.47 W under load, 0.84 W at rest), takes graphics from the nanojoule channel unless the millijoule one moved, gives the Neural Engine and memory no reading, and names its source; no histograms, empty ones, or one past the cadence give none; the bare group is read in place of the dies and the dies are summed. An estimated sample says so in its encoding and in the tile's Details, and a counted one reads word for word as before. An estimated total is led by `~` on the Energy tile and the Package Power card, whose footer marks the `CPU` entry alone; a counted reading carries no mark.
+20. **One memory figure for a process (§5.5.6).** The measure is footprint when any row has one. The Processes pane's Memory column shows and sorts by it: a process with the smallest resident size and the largest footprint leads the list. A row with no footprint shows the unknown-value placeholder and sorts last in both directions. With no footprint in the snapshot the column is resident size, as it was. A search that leaves only a row with no footprint does not change the measure. The inspector leads with the footprint where there is one. Summary's process table and the Services pane show the same figure.
 
 Minimum for the phase-01 gate: **3 tests in `CPUProviderTests`** (items 1, 2, 3).
 
@@ -2699,6 +3466,50 @@ suite (known ratios, plus the measured verdicts for all three shipped presets as
 than described) — against a floor of phase-04's 254. Phase-05 shipped **281 tests** (1
 skipped, 0 failures) against that floor.
 
+Minimum for the phase-18 gate: **items 10 to 14 in full**. Each reader's live read is asserted
+only for internal consistency, because the suite must also pass on a virtual machine that has
+none of this hardware; what the readers return on real hardware is recorded by
+`scripts/hardware-recon.sh` and not by a unit test.
+
+Minimum for the phase-19 gate: **item 15 in full**, and gate 12's two core-topology arms
+(§13.7): the Summary strip and the Performance grid laid out offscreen for four machines
+(the classic pair, the same chip with its efficiency cores at the low indices, 18 cores with
+no efficiency tier, and three tiers in four clusters) at 840, 1172 and 1660 pt in both
+display modes. Since 2026-12-22 the workflow in `.github/workflows/ci.yml` runs
+`GLOWTOP_SELFCHECK=1` on every push to a pull request, after the unit suite.
+
+Minimum for the phase-20 gate: **item 16 in full**, and gate 12's detail-tile arm (§13.7):
+the Summary pane laid out offscreen for three machines (two fans with a large GPU workload,
+a Thunderbolt drive and a 10 Gb link; no fans and no reported limit; no detail reading yet)
+at 840, 1172 and 1660 pt in both display modes. It asserts that all twelve card frames are
+disjoint and inside the pane, that each tile's title, headline, plot and footer are disjoint
+and inside their tile, that every string fits its layer, that every Details control lies
+inside its own tile clear of the title, headline and plot, and that a control is enabled
+exactly when it has text to show. One further assertion renders the first of those machines
+and requires pixels of each new tile's accent inside its own plot: a chart that is laid out
+and never drawn passes every geometry assertion and fails that one. It was added after the
+build's first run of this gate found exactly that (§14.12).
+
+Minimum for the phase-21 gate: **item 17 in full**, and three arms of gate 12 (§13.7). The
+wide-layout arm lays the Summary pane out at 1732, 2400 and 2850 pt in both display modes,
+at the document's own height and with 400 pt to spare, and asserts §4.1's wide profile: two
+rows of four tiles sharing each row's place, height and width; the gauges card no wider than
+320 pt; row 1's three cards and two gaps spanning the content exactly; twelve card frames
+disjoint and inside the pane; every string inside its layer; the memory card pinned to the
+top; and the spare height spent as §4.1 says, 160 pt to each row and 80 pt left below. That
+arm sizes its views itself, so a second assertion goes through the scroll view the app
+installs, 2400 pt wide and 400 pt taller than the document: the pane must be the viewport's
+height, a tile row must have grown by §4.1's share, and the memory card must still be at the
+top. The first arm passed for as long as the running app's document was pinned to its
+minimum (§14.12). The
+wide-strip arm takes one view for each fixture machine from 1172 pt to 2400, to 2850 and
+back, and asserts at every step that each mark is the width `CoreStripLayout` gives for the
+card's current width, that the marks span the card's inner width, that the wide gaps number
+one fewer than the clusters, and that each caption sits under its own mark; then that the
+widths differed across the resize and returned. The third asks for twice as many strip
+widths as the texture cache holds and asserts the cache never exceeds its bound (§6.5). The
+memory layout arm, unchanged in what it asserts, also runs at 2400 and 2850 pt.
+
 Item 1's wrapped-counter clause generalises beyond CPU: every cumulative-counter provider
 (§5.0.4) needs it, and network's is not hypothetical — `if_data` counters are 32-bit and wrap
 in about 34 s at 1 Gb/s (§5.4.3).
@@ -2725,8 +3536,18 @@ Every provider is checked against an independent tool. These are run by hand and
 | GPU utilization, path agreement | IOReport vs `IOAccelerator`'s `Device Utilization %` in the same load window | within 10 points |
 | Package power, upper bound | `IOPSCopyPowerSourcesInfo`'s amperage × voltage, on battery | package < whole-system, and the ratio recorded whatever it is — this is an order-of-magnitude check, not a value tolerance |
 | Package power, constant | `sudo powermetrics -s cpu_power,gpu_power` | ±20 % — **run by Connor only** (§2.4, §13.6.1) |
+| Package power where the counters do not move (macOS 27) | `glowtop-probe power-sources` at rest and under load, then `glowtop-probe energy` in the same conditions, both run by `scripts/hardware-recon.sh` | recorded 2026-12-22: the counters stood still for all 50 seconds and the histograms did not (§5.6.3). Direction: the loaded estimate exceeds the resting one, 19.3 W against 0.7 W. Graphics: the histogram estimate within 20 % of `GPU Energy` in every second with more than 100 readings |
+| Package power, the estimate's constant (macOS 27) | `sudo powermetrics -s cpu_power` beside `glowtop-probe energy`, twenty paired seconds at rest and twenty under load | ±20 % under load; at rest, within 1 W. **Run by Connor only** (§2.4). Not yet run: until it is, §5.6.3's cadence and bin middles rest on the graphics check alone |
 | ANE power | `glowtop-probe npu --load <n>`, Vision-inference controlled load | direction only — `aneWatts` rises under load, or the run records that the load routed to the GPU instead |
 | Die temperature | `glowtop-probe thermal --load <n>`, sustained CPU load | direction only — the hottest real sensor rises ≥ 5 °C under load and returns near baseline after idle |
+| Core tiers and index map | `sysctl hw.nperflevels` and each `hw.perflevelN.*`; the load table in `scripts/hardware-recon.sh` | tier names and counts exact; the indices that load at default priority and under `taskpolicy -b` agree with `glowtop-probe topology` |
+| Per-interface bytes | `netstat -ib`, same interface, same moment | ±1 % |
+| Per-device bytes | `iostat -Id <disk>` | ±1 % of the cumulative total |
+| GPU memory | `glowtop-probe gpumem` before and while a workload holds GPU memory | direction only: in use rises while the memory is held and falls when it is released (§13.6.1) |
+| Fan speed | `glowtop-probe fans` before, during and after a sustained CPU load | direction only: speed rises under load and falls after it; the fan count matches the hardware (§5.11.3) |
+| Paging and swap activity | `vm_stat 1` over the same ten seconds as `glowtop-probe memory` | each of page-ins, page-outs, swap-ins and swap-outs, summed over the window, within ±10 % (§5.2.5) |
+| Process footprint | `footprint -p <pid>` for one long-running process | ±5 % against `footprintBytes` in `glowtop-probe process` (§5.5.6) |
+| GPU memory and wired memory together | `glowtop-probe gpumem` and `glowtop-probe memory` while a local model loads | direction only: GPU memory in use and wired memory rise together and fall together when it unloads (§4.6.7) |
 | P-cluster frequency | `glowtop-probe frequency --load <n>`, sustained CPU load | direction only — loaded median within 10 % of the P-cluster maximum, rest median below 60 % of it |
 | Max P-cluster frequency | `sysctl -n hw.cpufrequency_max` vs the device-tree table's top entry | record both; the sysctl key is expected absent or 0 on Apple Silicon — confirmed, not assumed |
 | Per-cluster frequency | `glowtop-probe frequency --load <n>`, sustained CPU load, **one** invocation | direction only, per cluster — each P cluster's loaded `averageMegahertz` median within 10 % of that cluster's own `maxMegahertz`, the E cluster's loaded median below its own maximum by more than 10 %; all three loaded and rest medians and all three maxima recorded (§14.1, phase-11) |
@@ -2816,6 +3637,10 @@ A phase does not advance until every applicable gate passes.
    (Connor's ruling 2026-09-01, derivation in §13.1.12), after 30 s idle,
    measured by `scripts/overhead-harness.sh`. Scope is the process, not the machine
    (§13.1.10, ruled 2026-08-25).
+
+   On the second reference machine the caps are **25 % of one core and 130 MB**, read the
+   same way at the same window size (Connor's ruling 2026-12-22, derivation in §13.1.14).
+   A reading is held to the caps of the machine it was taken on.
 
    *What it measures:* the cost a user attributes to GlowTop — what its row in Activity
    Monitor or `top` shows — as a CPU-time delta over a settled window, never `ps -o %cpu`.
@@ -2925,6 +3750,8 @@ The first `PRO` pane (§3.2), selected from the sidebar's `PRO` block and by ⌘
 | 2 | `DVFS STATES` | none | The window's span, `12 s` growing to `60 s` | Three histogram columns, aligned under card 1's |
 | 3 | `PACKAGE POWER` | `8.4 W`, 24 pt, yellow | `CPU 3.1 · GPU 0.9 · ANE 0.0 · DRAM 1.2 W` | §4.5's stacked-band timeline, full width |
 
+Where the processor's share is §5.6.3's estimate, card 3's headline and the `CPU` entry of its footer are led by `~`; the other entries were counted and carry none.
+
 Cards 1 and 2 carry **no 24 pt headline** — the per-column caption and its current frequency replace it. The pane fills the detail area and **does not scroll**: each card is `(paneHeight − 32 − 24) / 3`, ≈204 pt at §3.1's minimum window, and all three shrink with the window rather than clipping.
 
 **Cluster identity.** One column per `CPU Stats | CPU Complex Performance States` channel whose name is a cluster. The reference Mac carries three:
@@ -2935,7 +3762,11 @@ Cards 1 and 2 carry **no 24 pt headline** — the per-column caption and its cur
 | `PCPU1` | `P1` | §7.2's Clock accent | 5 |
 | `ECPU` | `E` | §7.2's GPU accent | 4 |
 
+*Amended 2026-12-22, after the recon (§14.9).* The second reference machine's three channels are `PCPU`, `MCPU0` and `MCPU1`, six cores each, and its columns read `S`, `P0`, `P1` by the pairing below; which channels are clusters, where their core counts come from and which table each is read against are §5.9.1's four rules.
+
 Column order is **fixed at P0, P1, E** regardless of IOReport's enumeration order, and a cluster occupies the identical x-range in card 2 that it occupies in card 1, so one cluster reads top to bottom. The same subgroup also carries `ECPM`, `ECPM_IDLE`, `PCPM`, `PCPM_IDLE`, `PCPM1` and `PCPM1_IDLE` — a second, differently-bucketed accounting of the same silicon, confirmed by their identical `DOWN` residencies — and **none of them is ever treated as a cluster** (§5.9.1's recorded deviation). The cluster count comes from the channel list, so a single-P-cluster SoC draws two columns and this section names no fixed number. **As built in phase-11 the pane view lays out at most three column layer sets** (`PowerFreqPaneView.columnCount`), so a SoC with more than three clusters would draw three — the provider, the model and the probe carry every cluster; widening the view is recorded for Phase 12 in `phase-11-PLAN.md`. Core counts come from the `CPU Core Performance States` channel names (`PCPU0xx` → `PCPU`, `PCPU1xx` → `PCPU1`, `ECPU0xx` → `ECPU`), read once, because `hw.perflevel0.logicalcpu` reports both P clusters as one number and cannot split them.
+
+*Amended 2026-12-22 (§14.9): labels, order and accents follow the tiers.* A channel's letter is the kernel's cluster type, which is not a tier name on every chip. The provider groups the cluster channels by letter and pairs each group with one of §5.1.4's tiers: first a group that carries the tier's own letter and exactly its core count, then whatever is left, by core count alone and only when that count is unambiguous. A group whose letter is its tier's letter keeps the labels in the table above. A group paired by count takes its tier's letter, with an index when the tier has more than one cluster: on a chip with six super cores behind `PCPU` and twelve performance cores behind `ECPU` and `ECPU1`, the columns read `S`, `P0`, `P1`. Columns are ordered fastest tier first, then by cluster index, which on the first reference machine is still P0, P1, E. The slowest tier of a chip with more than one tier takes §7.2's GPU accent and every other tier the Clock accent, which on the first machine is the table above. If any tier cannot be paired, or a core count is unknown, no position is changed and no column is given a tier's letter: a guess is never shown as a label. Where the channel letters are the tier letters, as on the first machine, the table's labels stand. Anywhere else each column shows its channel's own name (`PCPU`, `ECPU1`), which claims nothing about tiers, takes the accent its channel letter had in 1.2, and leaves a core count that was not read out of its caption. As in §5.1.4, a chip with two tiers and both the `P` and `E` channels is paired by the kernel's own order, level 0 with `P`, and the counts only have to agree; that is what pairs two tiers of the same size. The probe prints each column's channel name beside its label, so a relabelled column can always be traced to its channel.
 
 **Column geometry.** `columnWidth = (cardWidth − 24 − 12 × (N − 1)) / N` for `N` clusters, every column the same width — unequal widths would make one cluster's 100 % a different *size* as well as a different caption, which is the misreport §5.1.4's caption exists to prevent. The gutter is §4.1's own 12 pt.
 
@@ -3374,6 +4205,44 @@ Every feature, its specifying section, and the phase that builds it. This table 
 | Startup/Services write actions | 14.4 | ACT-01..07 | phase-14 |
 | Developer ID signing, hardened runtime, notarization, stapling | 14.11, 2.3, 2.8 | SIGN-01..05 | phase-16 — shipped 2026-09-08: signed, notarized and stapled; `spctl` reads `accepted` against the baseline `rejected` recorded in §14.11 |
 | DMG, README, release, the unsigned fallback | 14.11 | REL-01..05 | phase-17 — DMG shipped 2026-09-08; first published as v1.1.1 on 2026-09-21, then v1.1.2 the same day, each on Connor's explicit authorization (§14.11) |
+| Core topology reader, `glowtop-probe topology` | 5.1.4 | HW-01 | phase-18 |
+| Fan reader, `glowtop-probe fans` | 5.11 | HW-02 | phase-18 |
+| GPU memory reader, `glowtop-probe gpumem` | 5.6.8 | HW-03 | phase-18 |
+| Per-device storage and per-interface network readers, `glowtop-probe devices` | 5.3.5, 5.4.5 | HW-04 | phase-18 |
+| Hardware recon script | 2.9, 14.12 | HW-05 | phase-18 |
+| Tiers by name in every pane: captions, blocks, order, spoken labels, Simple words | 5.1.4, 4.3.2, 4.10, 14.10 | HW-06 | phase-19 |
+| Frequency columns labelled and ordered by tier; table unit checked | 14.1, 5.9.1 | HW-07 | phase-19 |
+| Power sanity bound for a desktop supply | 5.6.5 | HW-08 | phase-19 |
+| Power source on a Mac with no battery | 5.7.2, 4.10 | HW-09 | phase-19 |
+| One Neural Engine table, M5 Max row, neutral footer for an unlisted chip | 5.6.4 | HW-10 | phase-19 |
+| Network headline on 64-bit counters | 5.4.1, 5.4.3 | HW-11 | phase-19 |
+| GPU memory tile: in use against the advised limit | 4.6.7, 5.12 | HW-12 | phase-20 |
+| Cooling tile: fan speed and share of range | 4.6.8, 5.12 | HW-13 | phase-20 |
+| Paging and swap rates, compressor ratio | 5.2.5, 4.5 | HW-14 | phase-20 |
+| Process footprint; the memory list ranked by it | 5.5.6, 4.5 | HW-15 | phase-20 |
+| Per-device and per-interface detail in the Disks and Network tiles | 4.6.1, 4.6.2, 5.12 | HW-16 | phase-20 |
+| Power split and busiest GPU processes in Details | 4.6.3, 4.6.7 | HW-17 | phase-20 |
+| Wide Summary profile: two rows of four tiles, capped gauges card, spare height to the tile rows | 4.1 | HW-18 | phase-21 |
+| Per-core strip drawn in clusters and rebuilt on a width change | 4.3.2 | HW-19 | phase-21 |
+| First-launch window sized from the screen | 3.1 | HW-20 | phase-21 |
+| Bounded meter texture cache | 6.5 | HW-21 | phase-21 |
+| The harness refuses a reading at the wrong window size, selects its display, and reports frame rate against the display's own | 13.1.14 | HW-22 | phase-22 |
+| One-run baseline script for a reference machine | 13.1.14 | HW-23 | phase-22 |
+| A measured run saves no window frame | 3.1 | HW-24 | phase-22 |
+| A byte counter the kernel cut to 32 bits is read through one wrap, and totals are carried | 5.4.3, 5.4.5 | HW-25 | phase-22 |
+| An assumed core map is not drawn as captions; two tiers of one size pair by the kernel's order | 5.1.4, 14.1 | HW-26 | phase-22 |
+| The Summary document fills a taller viewport, so the wide profile's growth happens in the app | 4.1 | HW-27 | phase-22 |
+| The GPU limit follows a changed override, and the share of it is not capped | 5.6.8, 4.6.7 | HW-28 | phase-22 |
+| The harness refuses a reading whose window was not visible; reports reach `docs/` only after the identifier check | 13.1.14 | HW-29 | phase-22 |
+| Cluster channels of any letter; core counts from the device tree; tables found by scan where no key is pinned | 5.9.1, 14.1 | HW-30 | phase-22 |
+| Numbered energy channels (`GPU0`, `ANE0`, `DRAM0`) are read where the exact names are absent | 5.6.3 | HW-31 | phase-22 |
+| A `CPU Energy` counter that stands still is never read as 0 W; `glowtop-probe power-sources` | 5.6.3 | HW-32 | phase-22 |
+| A calibration reference (`tcal`) is never the hottest sensor | 5.8.2 | HW-33 | phase-22 |
+| A storage driver with no media is not a device | 5.3.2, 5.3.5, 4.6.1 | HW-34 | phase-22 |
+| Idle interfaces macOS has no name for share one line of Details | 4.6.2 | HW-35 | phase-22 |
+| Where the energy counters do not move, processor power is estimated from the power-management histograms and marked as an estimate; graphics from the live nanojoule channel; no Neural Engine or memory reading | 5.6.3, 5.6.4, 4.6.3 | HW-36 | phase-22 |
+| An estimated power figure is led by `~` and spoken as "about" | 4.6.3, 4.9, 5.6.3, 14.1 | HW-37 | phase-22 |
+| One memory figure for a process: footprint in the Processes pane's Memory column and sort, Summary's table and the Services pane | 5.5.6, 8.2, 8.3, 12.1 | HW-38 | phase-22 |
 
 ---
 
@@ -3381,6 +4250,29 @@ Every feature, its specifying section, and the phase that builds it. This table 
 
 | Date | Section | Change | Ruling |
 |---|---|---|---|
+| 2026-12-22 | §14.12 | **1.3.0.** M04 merged to `main` and the version set to 1.3.0 (build 7) in `Resources/Info.plist`, with release notes in `docs/release-notes-v1.3.0.md`. `scripts/package-app.sh` builds with the SDK that `GLOWTOP_SDK` names when it is set, as the other scripts do, because the second reference machine's default SDK cannot build the app; unset, it builds as before. Signing, notarization, the public export and the release are the maintainer's, on his Mac, by the steps in the private publishing record | Connor, 2026-12-22: "bump to 1.3.0 and release it" |
+| 2026-12-22 | §4.7, §4.11, §13.1.14, §14.12 | **A reading macOS does not supply no longer holds the status line at "unavailable", and the Neural Engine tile gives its reason once.** Seen in the maintainer's screenshots of the second reference machine: with every reader on, Simple mode's status read `Some readings are unavailable or not current` because the Neural Engine has no reading on macOS 27, and Technical mode would read `1 providers unavailable` in yellow, for good. Now a provider state whose reason says the reading does not exist on this Mac is listed in the tooltip and not counted; Simple mode's details name it as not supplied by this version of macOS. Only §5.6.4's frozen-counter reason is such a state; any other Neural Engine failure is counted as before. The tile's footer, which repeated the reason its state line already gave, is empty when there is no reading. On the first reference machine, whose counter moves, nothing changes. Also from the screenshots: the Disks footer says `1 drive` | Connor, 2026-12-22: "fix the banner and the duplicate reason" |
+| 2026-12-22 | §13.1 (budget table), §13.1.14, §13.7 gate 9, §14.12 | **Gate 9's caps are ruled for the second reference machine: 25 % of one core and 130 MB.** Derived as §13.1.11 and §13.1.12 derived the first machine's: the highest median read there plus one spread, rounded as each earlier figure was (20.00 + 4.06 = 24.06 %; 122.30 + 1.00 = 123.30 MB). The spread added is the widest seen on that machine, from the dry run of the same day. Stated beside it: the derivation rests on two harness runs where §13.1.11 had three, one of them at an earlier commit. The first machine's caps, 35 % and 210 MB, are unchanged, and a reading is held to the caps of the machine it was taken on. Against the ruled caps the record run reads 20.00 % and 122.30 MB. No reading is edited | Connor, 2026-12-22: 25 % of one core and 130 MB, the first of four options put with the arithmetic. The others were the first machine's caps for both, 21 % and 125 MB, and a ruling after a third run |
+| 2026-12-22 | §2.9, §5.6.3, §13.1.14, §14.12 | M04 phase 22, the baseline on the second reference machine (`docs/measurements/2026-12-22-baseline-060342.md`, commit `784970f`, run by the maintainer). **Recorded:** §13.1.14's record is filled. 659 unit tests with none skipped; the self-check passing with 210 lines; 59.0 fps of 60 against a line of 57.0; the app at 20.00 % of one core and 122.30 MB against caps of 35 % and 210 MB; no network rows in ten readings; alive at 30 minutes with 2.5 % resident growth; alive at 30 minutes with the private readers off. **First seen there:** §5.6.3's estimate as provider code, 0.90 W at rest with its source named. **On its line, not above it:** the frame rate of the run with the private readers off, 57.0 against 57.0. Why it read below the other runs is not established, and nothing is tuned in response. **Not shown by the report:** the frequency probe's second and third clusters, cut by the report's limit of 900 characters a line. **Not done:** gate 3's by-eye half, gate 5's cross-checks, the `powermetrics` pairing. **Put to the maintainer:** gate 9's caps for that machine, 25 % of one core and 130 MB by the earlier method, with what is thin about the derivation stated beside it. No cap, threshold or line is changed by this entry | Agent, under Connor's approved plan (step 2). The run and its report are Connor's. Gate 9's caps were ruled the same day, in the entry above |
+| 2026-12-22 | §4.3.3, §4.6.3, §4.9, §5.5.6, §5.6.3, §8.2, §8.3, §8.6, §12.1, §13.5, §14.1, §14.8, §14.12 | M04, two open rulings closed before the second machine's baseline, so that it measures the code that ships. **The estimate's mark:** where processor power is §5.6.3's estimate, the Energy tile's headline, the Package Power card's headline and its `CPU` entry are led by `~`, Details say `about`, and VoiceOver says "about". A counted reading is unchanged, so the first reference machine's text is as it was. **The Memory column:** the Processes pane's Memory column and its sort move from resident size to §5.5.6's figure, the footprint, as Activity Monitor's does. Summary's process table and the Services pane move with it so that no two places show a different figure for one process. A row with no footprint in a snapshot read by footprint shows the unknown-value placeholder and sorts last. With no footprint anywhere every one of them reads resident size as before. No reading is added: the footprint has been collected since phase 20 | Connor, 2026-12-22: a leading `~` on the estimated headline, and the Processes column to footprint. Extending the same figure to Summary's table and the Services pane was in the plan he approved |
+| 2026-12-22 | §5.6.3, §5.6.4, §5.8.2, §5.9.1, §13.5, §13.6, §14.8, §14.12 | M04, the second recon on the second reference machine (`docs/measurements/2026-12-22-recon-021901.md`). **Confirmed there:** frequency reads three clusters (`S`, `P0`, `P1`; the `MCPU` channels have 15 states), temperature follows the die sensors, the empty card reader is not listed. **Measured:** the `Energy Model` millijoule counters did not advance in 50 sampled seconds, at rest or under load, and `GPU Energy` did. **Replaced:** the rule written the same morning, which held a stalled counter and read it over the whole stretch, would never have reported on that machine. Where the counter does not move, processor power is now estimated from the power-management group's `Energy` histograms by their measured cadence, graphics is read from `GPU Energy`, and the Neural Engine and memory have no reading instead of 0 W. The estimate is marked in the sample and in the tile's Details. **Not taken up:** the mean over the histogram's readings that other monitors use, which ran 13 times and more above the one live counter. **Unchanged on the first machine:** its counter moves, so it never opens the histograms. **Not confirmed:** the estimate has not run on the Studio as provider code, and its constant has not been laid against `powermetrics` | Agent, under Connor's approved plan (step 2, the third case: every counter in the group stalls, so the estimate ships marked as one). How the tile's headline marks an estimate is put to Connor as a ruling |
+| 2026-12-22 | §2.9, §4.6.1, §4.6.2, §5.1.4, §5.3.2, §5.3.5, §5.6.3, §5.8.2, §5.9.1, §13.5, §13.6, §14.1, §14.8, §14.12 | M04, the first readings on the second reference machine (`docs/measurements/2026-12-22-recon-012735.md`). **Recorded:** §2.9 gains the machine's measured rows; its core order is as §5.1.4's rules already read it. **Fixed, each from the report:** frequency saw one of three clusters, because the performance cores' channels are `MCPU0` and `MCPU1` and their tables `voltage-states22` and `23`; cluster channels are now any letter, core counts fall back to the device tree, and a table with no pinned key is found by scan. The energy group numbers its parts (`GPU0`, `ANE0`, `DRAM0`) and the provider read none of them. `CPU Energy` stood still for three sampled seconds on a busy machine on macOS 27.2 and was reported as 0 W; it is now held and read over the whole stretch. `PMU tcal`, a constant 51.82 °C on both machines, was the hottest sensor and is now rejected. An empty card reader was counted as a disk. Idle unnamed interfaces each had a line. **New:** `glowtop-probe power-sources`, run by the recon script at rest and under load. **Changed on the first machine:** the Thermals headline follows the die sensors below 51.82 °C; nothing else. **Not confirmed on any Mac:** every fix above is built from the report and checked by unit tests and CI; the active-state count of the `MCPU` channels and the behaviour of a stalled counter over time are what the next recon run reads | Agent, under Connor's approved plan for the Studio runs (step 4: replace each rule that waited on real hardware with the measured one). The stalled-counter rule is the one part that goes beyond the measurement, and §5.6.3 says so |
+| 2026-12-22 | §13.1.14 | The two measurement scripts build with the SDK that `GLOWTOP_SDK` names when it is set, as the test runner already did, and each report names the SDK. A failed build whose log names `SwiftUIMacros` prints the command that selects another installed SDK. Neither script picks an SDK itself. Checked against stand-in tools only, not on a Mac | Agent, under Connor's approved plan for the Studio runs. The second machine runs macOS 27, whose Command Line Tools SDK could not build the app in October |
+| 2026-12-22 | §4.1, §4.6.7, §4.6.8, §4.11, §5.1.4, §5.4.1, §5.4.3 to §5.4.5, §5.6.8, §5.11.2, §13.1.14, §13.5, §14.1, §14.8, §14.12 | M04, fixes from the review before hand-off. **Corrected:** §5.4.3 said the 64-bit interface list ended counter wrap; the kernel cuts its byte counters to 32 bits for any program that is not part of macOS, so the reader now reads a fall through one wrap when the link rate allows it and carries its own totals. **Fixed:** the Summary document was pinned to its minimum height, so the wide profile's tile rows never grew in the running app; it now fills a taller viewport, and the cap is 160 pt a row. An assumed core map on a chip with several tiers is no longer drawn as captions. Two tiers of one size, and frequency columns, pair by the kernel's own order of cluster types. The GPU limit is read again when `iogpu.wired_limit_mb` changes and the share of it is not capped at 100 %. A fan count no integer could hold is refused. Closed Details popovers are not written to; their buttons are named after the tile in the current mode; link speeds, fan speeds and the swap rate are spoken. The measurement scripts refuse a window nobody could see, stop what they started when interrupted, and put a report in `docs/` only after its identifier check. Wording: one core is `1 core`, the GPU limit is not called advice once it is set by hand, percent of fan range is explained, and a Mac whose power source is unknown is not told about battery life. | Agent, under the approved M04 plan; nothing here has run on either reference machine |
+| 2026-12-22 | §3.1, **new §13.1.14**, §14.8, §14.12 | M04 phase 22, the part a session can do. `scripts/overhead-harness.sh` refuses a reading whose window is not the size its arm names, takes the display from `SCREEN`, and prints the frame rate beside the display's own rate and 95 % of it; how its app, ws, machine and rss columns are computed is unchanged. `scripts/pane-cost.sh` and `scripts/rss-profile.sh` take `SCREEN`, the first also `SIZE`. A run under the measurement hooks saves no window frame. New `scripts/studio-baseline.sh` takes every gate reading in one run and writes a report that judges nothing. Gate 12's wide-layout arm can write its twelve renders to a directory, and CI keeps them. No reading has been taken on the second machine: §13.1.14's record is empty and says so | Connor's approved plan for M04. The readings, and the ruling on gate 9's caps, wait on the run |
+| 2026-12-22 | §3.1, §4.1, §4.3.2, §6.5, §13.5, §14.8, §14.12 | M04 phase 21. A wide Summary profile from a content width of 1700 pt: the eight tiles in two rows of four, the gauges card capped at 320 pt, and spare viewport height given to the tile rows up to 80 pt each. Below 1700 pt nothing changes. The per-core strip is drawn in clusters and is rebuilt when its card's width changes; before, a resized window kept the marks it was launched with. A first launch sizes the window from its screen. The meter texture cache is bounded at 96. Withdrawn: §4.3.2's switch to two strip rows above 32 cores, which was specified in M01 and never built. Not built from the plan: growth of the CPU row with spare height, and a single caption per cluster in place of the letter under each mark (§14.12). | Connor: approved the M04 plan, 2026-12-22 |
+| 2026-12-22 | §4.1, §4.5, §4.6, §4.6.1 to §4.6.3, **new §4.6.7, §4.6.8**, §4.10, **new §5.2.5, §5.5.6, §5.12**, §5.10, §13.5, §13.6, §14.8, §14.12 | M04 phase 20. The Summary pane gains two tiles, GPU memory and Cooling, in a third row; the six existing tiles keep their places and indices. The Disks, Network and Energy tiles gain Details: per-device rates, per-interface rates with link speed, and the power split. The Network footer names the interface as macOS does and gives its link speed. The memory provider reports paging and swap rates and the compressor's ratio; the process provider reports physical footprint, and the Memory card's list ranks by it. Phase 18's four readers reach the app as sidecars sampled once a second and are not counted as providers. §5.10's table gets back its last row and its acceptance paragraph, which phase 18 had left stranded after §5.11. Gate 12 gains a detail-tile arm. Not in this phase: the wide layout (phase 21), any reading taken on the second machine (phase 22), tokens per second and memory bandwidth (not system readings). | Connor: approved the Mac Studio adaptation plan, all four reading areas chosen, 2026-12-22 |
+| 2026-12-22 | §4.3.2, §4.10, §5.1.4, §5.4.1, §5.4.3, §5.6.4, §5.6.5, §5.7.2, §5.9.1, §13.5, §14.1, §14.10, §14.12 | M04 phase 19. Every caption, block, footer, System Info row and spoken label for a core now comes from the topology through `CoreLayout`; no view compares an index against a count. The Summary strip and the Performance grid draw the fastest tier first. Frequency columns are labelled, ordered and coloured by tier, paired with their channels by core count. The power bound rises from 200 W to 1000 W. A Mac with no battery reports `AC Power` and Simple mode says `Plugged in`. The Neural Engine count has one table, an M5 Max row, and a footer that names the part when the chip is not listed. The Network tile reads 64-bit counters, with the 32-bit walk as its fallback. The frequency table's unit is checked. Gate 12 gains two core-topology arms and now runs in CI. Output on the first reference machine is unchanged, with one stated exception in §5.1.4 that depends on what its device tree says. | Connor: approved the Mac Studio adaptation plan, 2026-12-22. The 1000 W bound and Simple mode's tier words on a chip with a super tier are proposals awaiting a ruling (§14.12) |
+| 2026-12-22 | §2.9, §5.1.4, §5.3.5, §5.4.3, §5.4.5, §5.6.8, §5.8.1, §5.10, §5.11, §13.5, §13.6, §14.12 | M04 phase 18. A second reference machine (Mac Studio, M5 Max) is announced and not yet measured. Core tiers are read by name and the index map from the device tree, replacing the performance and efficiency naming and the fastest-first assumption; the assumed order stays as a flagged fallback. New read-only readers, each with a probe: fans through the SMC (a third private interface), GPU memory against Metal's limit, per-device storage, per-interface network on 64-bit counters. `scripts/hardware-recon.sh` records what the new machine reports. No pane changes in this phase. | Connor: approved the Mac Studio adaptation plan, SMC fan reads included, 2026-12-22 |
+| 2026-10-22 | §4.1–4.6, §4.11 | Roomier Summary typography and measured responsive rows; 360 pt memory instrument with a raw-byte capacity bar and nested compression, larger figures and process comparisons. Preserve pressure-based health, timestamp gaps and existing sampling. | Connor: implement Roomier Summary and a stronger memory instrument; local review delivery only |
+| 2026-10-20 | §4.3.3, §8.3 | Summary process rows snap into stable slots while retaining PID identity and 1 Hz updates. Clear old layer animations on reorder/resize; native checks reverse all twelve rows and resize to verify disjoint slots. The full Processes table keeps its existing animation. | Connor: approved overlap-fix plan; native inspection found crossing row text |
+| 2026-10-20 | §4.1–4.5, §5.2.3, §8.3, §14.10 | Memory-first 280 pt Summary card, separate readable quantities and largest resident-memory processes, one-shot Memory sort navigation, optional swap availability, reserved nonoverlapping bands, and scrollable minimum-height Performance charts. Native geometry and navigation regressions cover the new behavior. | Connor: implement the approved Memory-first Summary and overlap fixes plan; local verification only |
+| 2026-10-20 | §4.5 | Align the memory-first card with GlowTop's neon metric styling and uppercase labels; merge contiguous pressure spans without bridging missing data. | Connor: memory card does not match the rest of the UI |
+| 2026-10-20 | §4.5, §6.5 | Add the selected glowing allocation history and relative resident-memory process bars, keeping the 280 pt card, OS-pressure health, timestamp gaps, readable quantities and local review delivery. | Connor: implement Visual memory card with glowing history |
+| 2026-10-20 | §4.11 | Reveal a focused Details button through its enclosing scroll view. Live resized-window keyboard checks found Tab could focus the clipped Neural Engine button without scrolling it into view; add a native regression. | Connor: finish live checks and fix failures; local only |
+| 2026-10-20 | §4.11 | Extend native Details regressions to cover final-paragraph scrolling and retained reading position during updates. Live macOS Command–Down confirms the existing text view scrolls correctly; no sizing change is required. | Connor: finish live checks and fix failures; local only |
+| 2026-10-20 | §4.11, §13.5 | Move the complete Core suite to the installed Apple Swift Testing runtime, preserving cases/assertions and serial execution. Add a portable local test runner for Command Line Tools macro discovery; finish live keyboard/AX checks separately. | Connor: resolve validation blockers and fix failures; local only |
+| 2026-10-20 | §4.11, §4.5–4.10, §5.2, §5.6, §6, §8.2, §9, §14.1, §14.10 | Trustworthy memory/Neural Engine interpretation, timestamped availability, app-lifetime guidance, honest relative process-energy scores, and accessible custom metric cards. Earlier conflicting wording is superseded by §4.11. | Connor: approved implementation plan; local changes only |
 | 2026-09-21 | §13.7 item 11, §14.11 | **The public repository moved to `UsernameTron/glowtop`.** Published there fresh under that account's private GitHub address, with release `v1.2.0`; the first copy made private. Public files no longer name the private archive's owner. | Connor, 2026-09-21: "move it to UsernameTron" |
 | 2026-09-21 | **new §4.10**, §3.4, §5.2.3, §8.2, §14.10 | **1.2 — Simple mode, so the dashboard can be read without a computer-science degree.** Plain labels, a one-word verdict per card (macOS's own thermal and memory-pressure judgements wherever they exist, a 5-point deadband everywhere else), one summary sentence in §4.7's leading slot, and a hover sentence per card. Technical is §4 verbatim and stays the whole of what 1.1.3 shipped; Simple is a relabelled copy of the same projection, so no reading, series or §4.8 state differs — asserted field by field in `SummaryModelTests`. Two new gate-12 pixel arms (verdict colour follows the pressure; a not-live tile carries no verdict), both proved FAIL-first. | Connor, 2026-09-21: simplify the language for a non-technical reader without changing features |
 | 2026-09-21 | §2.6, §2.7, §4, §12.1, §14.6 | **1.1.3 — three things the pre-publication audit found that needed an app change.** (1) Disk Space's body text said "Select a volume" and the volume bar was not clickable; it is now, and the pick enters that volume's root. (2) The Summary pane sat at the bottom of a taller-than-content window, and opened scrolled to the bottom of a shorter one; a flipped clip view pins it to the top. (3) `ServicesModel.ownRegistrationStatus()` and `ProcessesPaneController.focusSearchField()` were dead; removed, with the `ServiceManagement` import and the Services footer's claim to that source. Three new gate-12 assertions, **3 FAILED on the unfixed build**, PASS after; self-check 63 assertions. No provider, reading or budget touched. A fourth, from the adversarial review of this change: `enter(_:)` set its `cancelled` flag and cleared it on the next line, and the reader never checked `Task.isCancelled`, so a superseded walk ran to completion behind the new one — invisible for a home folder, minutes of disk reads once a whole volume was one click away. The walk's cancel check now also reads `Task.isCancelled`. | Connor, 2026-09-21: "if these items remain open then this project is not complete" |
@@ -3456,9 +4348,9 @@ A second CPU-and-memory pane, selected from the sidebar's second row and by ⌘2
 |---|---|---|---|---|
 | 1 | `PER-CORE UTILIZATION` | Total CPU %, 24 pt, green | none | The per-core grid |
 | 2 | `CPU HISTORY` | none | `Total 15.8% · System 3.0%` | §4.4's chart, two series |
-| 3 | `MEMORY HISTORY` | `20 GB resident / 48 GB`, 24 pt, magenta | §4.5's footer | §4.5's stacked timeline |
+| 3 | `MEMORY ALLOCATION` | Shared OS-pressure headline (§4.11) | Allocation, compression and swap quantities | Labelled allocation history and pressure strip |
 
-Card 1 takes only the height its rows need; cards 2 and 3 split the remainder equally. The pane fills the detail area and **does not scroll**: at §3.1's minimum window (1100 × 700) the two history cards are ≈213 pt each, and cards shrink with the window rather than clipping. Card 1's height does not vary with the window — only with the core count and the card's width.
+Card 1 takes only the height its rows need. CPU history has a 180 pt minimum and memory a 240 pt minimum; any extra viewport height is split equally between them. The minimum document height is `gridHeight + 180 + 240 + 2 × 12 + 2 × 16` (633 pt for a 157 pt grid). A top-pinned scroll view permits vertical scrolling when the viewport is shorter, rather than compressing text and charts into one another. Card 1's height changes only with core count and card width.
 
 **The per-core grid.** One mark per logical core, each a horizontal segmented meter in §4.3.2's strip geometry (6 pt tall, §6.5's `contentsRect` crop, lit fraction = that core's utilization, green), laid out as a grid rather than a single row. Cores are **grouped by cluster** (§5.1.4): a block of rows for the performance cores under the caption `P · 10 cores`, then a block for the efficiency cores under `E · 4 cores`, SF Mono 9 pt in §4.3.2's own `#7A7A88` and `#57575F`. Counts come from `performanceCores`, never from the index order. The per-cell `P`/`E` caption §4.3.2 requires on Summary's strip is **dropped inside this grid**, because the block caption carries the cluster for every mark under it; §4.3.2's strip is unchanged. This is §14.7's "per-cluster core grouping" item, claimed for this grid only.
 
@@ -3466,9 +4358,13 @@ Each cell carries a label beneath it in SF Mono 9 pt — the logical core index 
 
 Cells per row are derived from the card's width: a minimum cell width of 48 pt (the widest label §4.9 can produce at this size), a 2 pt gutter matching §4.3.2's, and a cap at the larger cluster's core count so **every cell in the grid is the same width**. Two clusters drawn at two cell widths would make an E core at 100 % look different from a P core at 100 % by *size* as well as by caption, which is the misreport §5.1.4 exists to prevent. At 14 cores and the 1440-point default window the grid is two rows — one per cluster — of 121.8 pt cells and the card is 157 pt tall (the built sidebar measures ≈148 pt, not §3.2's 260, so the content width is 1260; at §3.1's minimum window the cells are 87.8 pt and the card is still 157 pt).
 
+*Amended 2026-12-22 (§14.9): one block per tier.* The grid draws one block for each of §5.1.4's tiers, fastest first, each under its own caption (`S · 6 cores`, then `P · 12 cores`, on the second reference machine), with the same gap between any two blocks. The cap on cells per row is the largest block's core count, so every cell is still one width. A block lists kernel indices and they need not be contiguous: a cell's label is always the core's own index. The slowest tier's caption takes `#57575F` and every other tier's `#7A7A88`. In Simple mode the caption carries §4.10's word for the tier. On the first reference machine the grid, its captions and its 157 pt height are unchanged.
+
 **CPU history** (card 2) is §4.4's chart with **two** of its three series: utilization (green, 1.5 pt, gradient fill 22 % → 0) and kernel/system time (red, 1.0 pt), on the 0–100 % left axis with gridlines at 0/25/50/75/100 and their labels. **The temperature series and the right-hand 0–110 °C axis are both omitted** — §4.4 already requires a series and its axis to be omitted together, and this pane is about the CPU's own work, not the package's thermals, which §14.1's pane owns. Data is §6.4's 600-slot total and system buffers, the same two the Summary pane plots.
 
-**Memory history** (card 3) is §4.5's stacked timeline unchanged — wired / active / compressed / cached as cumulative filled bands with no stroke, plus the unstacked swap line in `#FF453B` — at this card's height rather than §4.5's 90 pt. Free memory is the unfilled remainder to the top of the plot. The meter §4.5 places beside its timeline is Summary's and is not repeated here.
+**Memory history** (card 3) contains four cumulative filled bands, labelled **Wired / Active / Compressed / Reclaimable**. They retain the existing memory palette: accentMemory at 90% and 60%, memoryCompressed at 55%, and memoryCached at 40%. The fourth band is inactive + speculative, not the overlapping file-backed cached counter. Swap is a separately labelled neutral dashed overlay, not part of the physical-memory stack or a warning. The unfilled remainder is not labelled free capacity because firmware carve-outs are not represented. These are recent allocation samples, not a guaranteed elapsed-minute graph. A separate pressure strip represents the actual last 60 seconds with unavailable gaps.
+
+The memory card reserves distinct title/Details, health, legend, plot, pressure and quantity-footer bands. The plot has at least 80 pt of height at the minimum card size. Missing swap samples leave overlay gaps while preserving the other series. Summary's simpler pressure-first presentation is specified in §4.5.
 
 **Both charts scroll per §6.6:** the x-offset advances continuously between samples, each plotted point sits at its measured value, and the redraw fires when the offset crosses a whole backing pixel. The pane owns one display link under §6.2's rules — created when it has a window, invalidated when it does not, paused on occlusion and on §6.8's pause — and §3.3 releases the pane on a switch away, so exactly one link exists at a time across the app.
 
@@ -3519,3 +4415,210 @@ with the version read from `Info.plist` and never typed twice, then `hdiutil ver
 Requirements SIGN-01..05, REL-01..05; built in phases 16 and 17.
 
 *End of specification. §14.2 and §14.7 remain outlines; every other section describes the app as shipped in v1.2.0.*
+
+### 14.12 Second reference machine (M04)
+
+M01 to M03 were specified, tuned and gated on one Mac (§2.9). M04 adapts GlowTop to a second one without making it specific to either: a Mac Studio with an Apple M5 Max, whose core tiers, cooling, power supply, display and I/O all differ from the first machine's in ways this document had assumed away.
+
+**What one machine let this document assume.**
+
+| Assumption | Where | On the second machine |
+|---|---|---|
+| Two tiers, named performance and efficiency | §5.1.3, §5.1.4, §4.3.2, §9.2 | Two tiers named super and performance; no efficiency cores |
+| The fastest tier has the lowest kernel indices | §5.1.4 | Reported the other way round; to be measured |
+| Cluster channels are `ECPU` and `PCPU`, tables `voltage-states1` and `voltage-states5` | §5.9.1, §14.1 | Unknown until the recon run |
+| Package power never exceeds 200 W | §5.6.5 | A 480 W supply |
+| A power source is a battery, or AC beside one | §5.7.2 | No battery |
+| A 1440 × 900 window on a 120 Hz panel | §3.1, §13.7 | An external 5K or 6K display at 60 Hz |
+| Network counters that wrap are rare enough to clamp | §5.4.3 | 10 Gb Ethernet: a 32-bit byte counter wraps in about 3.4 s |
+
+**Phases.**
+
+| Phase | Scope | Evidence |
+|---|---|---|
+| 18 | Read-only instruments: `HardwareTopology`, the fan, GPU memory, storage-device and network-interface readers, their probes, and `scripts/hardware-recon.sh` | Unit tests from fixtures (§13.5 items 10 to 14); one recon run on the second machine |
+| 19 | Correct on any chip: tiers by name in every pane, frequency columns labelled by tier, the power bound, a power source with no battery, one Neural Engine table, 64-bit network counters. Not in this phase, because they wait on the recon output: cluster channel names other than `ECPU` and `PCPU`, and `voltage-states` keys other than 1 and 5 | §13.5 item 15; gate 12's core-topology arms; fixtures for 14 cores, 18 cores and four clusters |
+| 20 | Readings in the panes: GPU memory and Cooling tiles, memory depth, process footprint, per-device and per-interface detail, the power split (§4.6.7, §4.6.8, §5.2.5, §5.5.6, §5.12) | §13.5 item 16; gate 12's detail-tile arm; probe cross-checks on the second machine (§13.6), owed to phase 22 |
+| 21 | Layout for a large 60 Hz display: the wide Summary profile, the clustered strip rebuilt on resize, the first-launch window size, the bounded texture cache (§3.1, §4.1, §4.3.2, §6.5) | §13.5 item 17; gate 12's wide-layout, wide-strip and texture-cache arms, and the memory layout arm at 2400 and 2850 pt. Nothing in this phase has been seen on the display itself: that is phase 22's |
+| 22 | Re-baseline on the second machine. Built: the harness changes and `scripts/studio-baseline.sh` (§13.1.14). Owed: the run itself, after which §2.9 and §13.1.14 gain its rows | Gates 3, 7, 8, 9 and 10, read on the machine. None has been read yet |
+
+**Rules for the milestone.**
+
+1. No number recorded on the first machine is edited. The second machine's readings are added beside them.
+2. Nothing published about the new chip is treated as measured. A figure reaches this document from `scripts/hardware-recon.sh` or from a gate run, or it is marked as reported.
+3. Every change leaves the first machine's output unchanged unless §14.9 says otherwise. The 14-core fixture is the regression case.
+4. A session cannot build or run the app on the second machine. Compile and unit evidence comes from CI; sensor and display evidence comes from runs the maintainer makes there.
+
+**Open rulings.** Gate 9's caps for the second machine are no longer among them: ruled 2026-12-22 at 25 % of one core and 130 MB (§13.1.14). §5.6.5's power bound: 1000 W ships as a proposal in place of 200 W. Simple mode's words for a chip with a super tier (§4.10): the machine's own names ship as a proposal; the alternative considered was `Fastest` and `Fast`, set aside because the two words share a caption letter and neither is a name the machine uses.
+
+**Found while building phase 19.** The first reference machine's own core order was never read from its device tree: §5.1.4's earlier sentence rested on the `sysctl` counts alone. If that machine numbers its efficiency cores first, its four `E` captions have been under the wrong marks since phase 01, and phase 19 corrects them. One run of `glowtop-probe topology` on that machine settles it.
+
+**Found while building phase 20.** Three departures from the plan, each for a stated reason.
+The plan put the two busiest devices and interfaces in the tile; they are in Details
+instead, because a footer whose line count follows live traffic changes its row's height
+every second (§4.6.1). The plan listed the five largest processes on the card; the card
+keeps three rows and Details carries five, because the card's process column was laid out
+for three at the minimum window width and the wide layout is phase 21's. And the plan
+called the fan reader a provider; it reaches the app as a sidecar, so that a Mac with no
+fans is not counted as degraded (§5.12). Two things remain unmeasured until the recon run:
+the `PerformanceStatistics` key names behind GPU memory, and the SMC fan keys, on the
+second machine. On a machine where either is absent the tile shows the unavailable mark and
+nothing else changes.
+
+One defect of phase 20's own was found by its gate and fixed before this phase began. The
+routine that feeds the charts guarded on a literal count of seven chart layers. With nine
+it fed none, and every chart on the Summary pane was blank. The build was clean and all 561
+unit tests passed; gate 12's pixel assertion on the CPU plot read zero and failed. The guard
+now compares against the tile count, and the gate has an assertion of the same kind for
+each new tile (§13.5).
+
+**Found while building phase 21.** Three departures from the plan. The plan grew the CPU
+row with spare height as well as the tile rows; only the tile rows grow, because the CPU
+row's other two cards are instruments of a fixed size (§4.1). The plan put one caption
+under each cluster of the strip; the letter under each mark stays, because gate 12 and
+VoiceOver both name a core by its own caption and the clusters are already told apart by
+their gaps. And the plan wrapped the strip to two rows below a minimum mark width; it gives
+up the cluster gaps instead, which keeps a 64-core strip readable at the minimum window
+without changing the height of the chart beneath it (§4.3.2). The Performance grid and
+Power & Freq needed nothing further: phase 19 already draws one block per tier and one
+column per cluster. Power & Freq still builds three columns, which is what both reference
+machines have; a chip with a fourth cluster shows its first three there, and that is
+recorded here as owed, not hidden.
+
+**Found while building phase 22.** The harness saved its window. A window with an autosave
+name saves its frame whenever the frame changes, and the measurement hooks change it two
+seconds after launch, so a harness run left its last arm's size, at the harness's fixed
+origin, as the frame the next ordinary launch restored. On the first machine the gated arm
+is the default size and it went unnoticed. On the second it would have meant that the first
+measurement replaced the first-launch size phase 21 had just added, before anyone saw it. A measured run now saves
+nothing (§3.1). This is reasoned from the code and from AppKit's documented behaviour, not
+observed: the session has no Mac, and the baseline report's `Opens at` row is where it
+shows.
+
+**Found by the review before hand-off.** Four reviews of phases 18 to 22 were run before
+the branch was handed over: the Core readers, the app's views, the measurement scripts, and
+every new word a person reads. Each finding was checked against the code, or against the
+kernel's public source, before it was acted on. Three were defects that the build, the unit
+suite and gate 12 all passed over.
+
+The wide profile's growth never happened in the running app. Gate 12's wide-layout arm
+sizes its own views, and those grew. The app's scroll view pinned the document to its
+minimum height, so the pane never had a spare point to spend. The document now fills a
+taller viewport, as the Performance pane's always has, and gate 12 has an assertion that
+goes through the scroll view the app installs (§4.1, §13.5).
+
+The network counters were not 64-bit. Phase 19 moved the headline to the interface list
+whose counters are 64 bits wide and recorded that wrap was over. The kernel cuts those
+counters to 32 bits for any program that is not part of macOS (§5.4.3), so on 10 Gb
+Ethernet the reader would have dropped a sample every few seconds, which is the fault the
+move was made to remove. This was found by reading `bsd/net/rtsock.c`, not by a
+measurement, and §5.4.4's check on the second machine is what confirms it.
+
+A guessed core map was drawn as fact. When the device tree cannot be used, the reader
+assumes the fastest tier holds the lowest indices and says so in the probe. The app drew
+that assumption as captions with nothing to mark it, on the one chip where the reference
+reports the opposite order. An assumed map on several tiers is now not drawn at all
+(§5.1.4).
+
+The smaller fixes are in §14.9's entry for the same date. Three things were seen and left
+alone, each for a person to look at on the display. The tiles' charts scroll on the CPU
+chart's 10 Hz cadence while their series arrive once a second, as the Energy tile's has
+since 1.2. Simple mode's `GRAPHICS` gauge caption is about half a point wider than the room
+the capped gauges card gives it, as it was before the cap. And `glowtop-probe cpu` still
+prints its two counts under the names `performanceCores` and `efficiencyCores` on a chip
+whose tiers are called something else; the captions in the app do not use those names.
+
+**Read on the second machine (recon of 2026-12-22).** `scripts/hardware-recon.sh` ran there
+twice: once on the default SDK, where the app does not build, and once with
+`GLOWTOP_SDK` naming the 26.5 SDK, where the whole package builds and the unit suite passes
+(614 tests in 59 suites, 17 s). The second report is the record. The Mac was on Wi-Fi with
+one external USB disk, so 10 Gb Ethernet and §5.4.4's check are still unread.
+
+| Reading | Result |
+|---|---|
+| Tiers, core order, cluster labels (§5.1.4) | As the rules read them, with no change: `S` on 12 to 17, `P0` on 0 to 5, `P1` on 6 to 11, confirmed under load |
+| Fans (§5.12) | Two, about 1000 rpm at rest, range 1000 to 3625 rpm |
+| GPU memory (§5.6.8) | Both keys present; limit 55,662,788,608 bytes with no override. Whether the limit follows a raised override is not yet read |
+| GPU utilisation, memory, thermal pressure | Read, plausible |
+| Interface counters (§5.4.3) | Every byte counter a multiple of 1024, as the kernel's rounding of a cut counter predicts |
+| Frequency (§5.9.1) | **Defect.** One of three clusters seen. Fixed from the report; the `MCPU` state count is unread |
+| Package power (§5.6.3) | **Defect.** 0 W in all three samples on a machine about 20 % busy: the counter stood still, and three of four channels are numbered. Fixed from the report; the stalled-counter rule is unconfirmed |
+| Temperature (§5.8.2) | **Defect.** A constant 51.82 °C from `PMU tcal`. Fixed |
+| Disks, network detail (§5.3.5, §4.6.2) | **Defect.** An empty card reader counted as a disk; six idle unnamed interfaces listed. Fixed |
+
+The assumption table at the head of this section said the frequency channels and tables
+were unknown until the recon run. They are `PCPU` with `voltage-states5` for the super
+cores, as on the first machine, and `MCPU0` and `MCPU1` with `voltage-states22` and `23`
+for the performance cores. Nothing about that machine uses the letter `E`.
+
+One thing the report could not settle is how to read package power on macOS 27. The
+counter this project has read since phase-03.1 stands still there, for how long is not
+known, and the rule §5.6.3 now carries is reasoned from one fact (the zeros) and one
+assumption (that nothing is lost), from three samples. The recon script now runs `glowtop-probe power-sources`
+so that its next run reads both. Until then the Energy tile on that machine shows a
+reading only when the counter has moved twice, and says so when it has not.
+
+**Read on the second machine again (second recon, the same day).** Commit `c09db31`, report
+`docs/measurements/2026-12-22-recon-021901.md`. It ran the fixes above and the new power
+instrument.
+
+| Reading | Result |
+|---|---|
+| Frequency (§5.9.1) | Confirmed. Three clusters of six cores, `S`, `P0`, `P1`, against tables 5, 22 and 23; ceilings 4608, 4380, 4380 MHz. The `MCPU` channels have 15 active states |
+| Temperature (§5.8.2) | Confirmed. 33.0 and 32.2 °C; `PMU tcal` rejected |
+| Disks (§5.3.5) | Confirmed. Two rates listed, the card reader's slot not among them |
+| Package power (§5.6.3) | **Not what the morning's rule assumed.** The counters did not move in 50 seconds, so a rule that waits for them to catch up reports nothing: `glowtop-probe energy` printed only `warming` for 40 seconds in each arm. The histograms moved every second. Rule replaced; the estimate is §5.6.3's |
+
+The assumption that failed was mine: that a counter which reads zero for three seconds is
+one that catches up. It was marked as unconfirmed, and the instrument that would test it
+went out in the same commit. The test took one run. What that run also showed is that the
+arithmetic two public monitors use for the same histograms does not hold on this machine at
+low load, which no amount of reading their source would have shown.
+
+A dry run of `scripts/studio-baseline.sh --quick` reached the branch with the second recon
+(`docs/measurements/2026-12-22-baseline.md`, commit `cd27e07`, before any of these fixes).
+It is not the record. It shows the script runs end to end on that machine: both builds
+clean, 614 tests, the self-check passing, the window opening at 2048 x 1269 points on a
+60 Hz display, 59.0 and 58.5 frames a second against a line of 57.0, and the app at 19.7 %
+of one core and 121 MB at the gated size. Gates 3, 7 and 10 were not in it.
+
+**Two rulings closed (2026-12-22).** The maintainer ruled that an estimated power headline
+is led by `~`, and that the Processes pane's Memory column moves from resident size to
+footprint (§14.9). Both were built before the baseline run, so that run measures them.
+
+**Read on the second machine: the baseline (2026-12-22).** `scripts/studio-baseline.sh` ran
+there in full at commit `784970f`, the commit that carries both rulings above. Its report
+is `docs/measurements/2026-12-22-baseline-060342.md` and §13.1.14 has the record. In short:
+
+| Gate | Reading | Its line |
+|---|---|---|
+| 1, build | Debug clean with warnings as errors; release built | No warnings |
+| 4, unit suite | 659 tests in 60 suites, none skipped | All pass |
+| 12, self-check | `selfcheck: PASS`, 210 lines | `selfcheck: PASS` |
+| 8, frame rate at 1440 × 900 | 59.0 fps, spread 0.2 | 57.0, which is 95 % of the display's 60 Hz |
+| 9, app CPU at 1440 × 900 | 20.00 % of one core, spread 1.00 | 35 % when read; 25 % as ruled the same day |
+| 9, resident size at 1440 × 900 | 122.30 MB, spread 1.00 | 210 MB when read; 130 MB as ruled the same day |
+| 7, network rows | 0 in ten readings | 0 |
+| 10, 30 minutes | Alive, 2.5 % resident growth | Alive, under 10 % |
+| 3, 30 minutes with the private readers off | Alive, 57.0 fps | Alive and holding frame rate, with a by-eye half that was not done |
+
+Gate 3's frame rate is the one figure in the run with no room above its line, and why that
+run read below the others is not established (§13.1.14). The power estimate printed a
+wattage on that machine for the first time, 0.90 W at rest with its source named.
+
+**What M04 still owes on the second machine.** None of it is a session's to do.
+
+1. Gate 5's cross-checks (§13.6). Gate 3's by-eye half and a first look at the Summary pane
+   on its display were done from the maintainer's screenshots the same day (§13.1.14).
+2. Ruled and fixed the same day: the status line no longer counts a reading macOS does not
+   supply, and the Neural Engine tile gives its reason once (§4.7).
+3. Unread there because of how the Mac was connected: 10 Gb Ethernet and §5.4.4's check,
+   and whether the GPU limit follows a raised override (§5.6.8).
+4. Optional, and the maintainer's alone under `sudo`: `powermetrics` beside
+   `glowtop-probe energy`, the one check of the estimate's constant (§13.6).
+
+Gate 9's caps for that machine were ruled the same day: 25 % of one core and 130 MB
+(§13.1.14).
+
+One reading is still owed on the first machine: `glowtop-probe topology`, for its own core
+order (§5.1.4).

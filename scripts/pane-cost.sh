@@ -28,7 +28,11 @@
 #   scripts/pane-cost.sh <rounds> <arm>...
 #     arm = <cmd-digit>:<min|vis>    ⌘1 Summary, ⌘3 Processes, ⌘4 System Info,
 #                                    ⌘5 Startup apps, ⌘6 Users, ⌘7 Services
-#   env: SETTLE (s after the pane is set, default 20), WINDOW (s, default 20), OUT (dir)
+#   env: SETTLE (s after the pane is set, default 20), WINDOW (s, default 20), OUT (dir),
+#        SCREEN (index into the app's screen list, default 0), SIZE (WxH, default 1440x900)
+#        SCREEN and SIZE were fixed at those defaults until 2026-12-22 (SPEC.md §14.12).
+#        A window that did not take SIZE is refused (app=SKIP), as the harness refuses it.
+#        Interrupting the run stops the app it launched, by pid.
 #
 #   scripts/pane-cost.sh 3 1:min 3:min 6:min 3:vis
 set -u
@@ -39,7 +43,15 @@ ARMS=("$@")
 SETTLE=${SETTLE:-20}
 WINDOW=${WINDOW:-20}
 OUT=${OUT:-pane-cost-$(date +%Y%m%d-%H%M%S)}
+SCREEN=${SCREEN:-0}
+SIZE=${SIZE:-1440x900}
+CUR_PID=""
 mkdir -p "$OUT"
+
+# Only the app this script launched, by pid.
+stop_current() { [ -n "$CUR_PID" ] && kill "$CUR_PID" 2>/dev/null; CUR_PID=""; }
+trap stop_current EXIT
+trap 'exit 130' INT TERM
 
 # CPU seconds for one pid. ps prints M:SS.cc or H:MM:SS.cc. Lifted from overhead-harness.sh
 # rather than shared, so that file stays untouched this phase.
@@ -82,8 +94,9 @@ expected_pane() {
 reading() {
     local arm=$1 round=$2 key=${1%%:*} mode=${1##*:} log pid
     log="$OUT/${arm/:/-}-r$round.log"
-    GLOWTOP_SCREEN=0 GLOWTOP_WINDOW_SIZE=1440x900 "$APP" > "$log" 2>&1 &
+    GLOWTOP_SCREEN=$SCREEN GLOWTOP_WINDOW_SIZE=$SIZE "$APP" > "$log" 2>&1 &
     pid=$!
+    CUR_PID=$pid
     # The window has to exist and be key before ⌘N reaches it; applyMeasurementHooks sets the
     # frame at +2 s, so 4 s is that plus slack. GLOWTOP_MINIMIZE is not used: it fires from
     # that same +2 s dispatch, before any pane can be selected.
@@ -102,7 +115,18 @@ reading() {
     if [ "$got" != "$want" ]; then
         printf '%s\tround=%d\tapp=SKIP\tpane check FAILED: expected %s, got %s [%s]\n' \
             "$arm" "$round" "$want" "$got" "$sig" | tee -a "$OUT/readings.tsv"
-        kill "$pid"; wait "$pid" 2>/dev/null
+        kill "$pid"; wait "$pid" 2>/dev/null; CUR_PID=""
+        sleep 3
+        return
+    fi
+    # A window the screen could not hold is not the size this run names. Refused, as the
+    # harness refuses it: the frame is printed two seconds after launch.
+    local frame
+    frame=$(grep -m1 'window on screen' "$log" | sed -n 's/.* frame=\([0-9]*x[0-9]*\).*/\1/p')
+    if [ "$frame" != "$SIZE" ]; then
+        printf '%s\tround=%d\tapp=SKIP\tgeometry: asked %s on screen %s, got %s\n' \
+            "$arm" "$round" "$SIZE" "$SCREEN" "${frame:-no geometry line}" | tee -a "$OUT/readings.tsv"
+        kill "$pid"; wait "$pid" 2>/dev/null; CUR_PID=""
         sleep 3
         return
     fi
@@ -115,7 +139,7 @@ reading() {
     sleep "$WINDOW"
     a1=$(cpu "$pid"); r1=$(rss "$pid")
     geom=$(grep -m1 'window on screen' "$log")
-    kill "$pid"; wait "$pid" 2>/dev/null
+    kill "$pid"; wait "$pid" 2>/dev/null; CUR_PID=""
     awk -v arm="$arm" -v r="$round" -v a0="$a0" -v a1="$a1" -v r0="$r0" -v r1="$r1" \
         -v win="$WINDOW" -v geom="$geom" 'BEGIN {
         printf "%s\tround=%d\tapp=%.2f\trss=%.1f\trssgrow=%.1f\t%s\n",
@@ -126,7 +150,7 @@ reading() {
 }
 
 echo "power: $(pmset -g batt | head -1)" | tee "$OUT/context.txt"
-echo "macOS: $(sw_vers -productVersion)  arms: ${ARMS[*]}  rounds: $ROUNDS  settle: ${SETTLE}s  window: ${WINDOW}s" | tee -a "$OUT/context.txt"
+echo "macOS: $(sw_vers -productVersion)  arms: ${ARMS[*]}  rounds: $ROUNDS  settle: ${SETTLE}s  window: ${WINDOW}s  screen: $SCREEN  size: $SIZE" | tee -a "$OUT/context.txt"
 
 n=${#ARMS[@]}
 for ((round = 1; round <= ROUNDS; round++)); do

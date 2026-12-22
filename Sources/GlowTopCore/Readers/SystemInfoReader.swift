@@ -59,15 +59,13 @@ public struct SystemInfoReader: Sendable {
 
     public static func staticRows() -> SystemInfo.StaticRows {
         let chipName = Sysctl.string("machdep.cpu.brand_string")
-        let logical = Sysctl.integer("hw.logicalcpu") ?? 0
-        let performance = Sysctl.integer("hw.perflevel0.logicalcpu") ?? logical
-        let efficiency = Sysctl.integer("hw.perflevel1.logicalcpu") ?? 0
 
         let hardware: [SystemInfo.Row] = [
             .init(label: "Model name", value: modelNameText(), isMonospaced: false),
             .init(label: "Model identifier", value: Sysctl.string("hw.model") ?? Format.unknown, isMonospaced: true),
             .init(label: "Chip", value: chipName ?? Format.unknown, isMonospaced: false),
-            .init(label: "Total cores", value: coreSplitText(logical: logical, performance: performance, efficiency: efficiency), isMonospaced: true),
+            // §5.1.4: the tiers by the names macOS gives them, not a fixed pair.
+            .init(label: "Total cores", value: HardwareTopology.current.coreSplitText, isMonospaced: true),
             .init(label: "GPU cores", value: gpuCoreCountText(), isMonospaced: true),
             .init(label: "Neural Engine cores", value: neuralEngineCoreCountText(chipName: chipName), isMonospaced: true),
             .init(label: "Memory", value: Sysctl.uint64("hw.memsize").map(Format.bytes) ?? Format.unknown, isMonospaced: true),
@@ -97,25 +95,32 @@ public struct SystemInfoReader: Sendable {
     /// wherever no display link has ever run (the probe, a cold launch), and renders as `—`
     /// rather than a fabricated number.
     public mutating func liveRows(
-        memory: MemorySample?, health: [ProviderHealth], frameRate: (fps: Double, at: Date)?
+        memory: MemorySample?, health: [ProviderHealth], frameRate: (fps: Double, at: Date)?,
+        memoryState: MetricState? = nil
     ) -> SystemInfo.Live {
         let now = ContinuousClock().now
 
         let uptimeValue = Self.bootDate().map { Self.uptimeText(bootDate: $0, now: Date()) } ?? Format.unknown
         let uptimeRow = SystemInfo.Row(label: "Uptime", value: uptimeValue, isMonospaced: true)
 
-        let bucket = memory.map { Self.pressureBucket($0.pressure) }
+        let state = memoryState ?? health.first(where: { $0.id == .memory })?.state
+            ?? (memory == nil ? .warming : .live)
+        let interpretation = MemoryInterpretation(sample: memory, frameState: state)
+        func memoryValue(_ render: (MemorySample) -> String) -> String {
+            guard let memory else { return Format.unknown }
+            switch state {
+            case .live: return render(memory)
+            case .stalled: return "Last reading: \(render(memory)) (stale)"
+            default: return Format.unknown
+            }
+        }
         let memoryAndStorage: [SystemInfo.Row] = [
-            .init(label: "Memory in use",
-                  value: memory.map { "\(Format.bytes($0.resident)) / \(Format.bytes($0.total))" } ?? Format.unknown,
+            .init(label: "Memory allocation",
+                  value: memoryValue { "\(Format.bytes($0.resident)) / \(Format.bytes($0.total))" },
                   isMonospaced: true),
-            .init(label: "Memory pressure",
-                  value: memory.flatMap { sample in
-                      bucket.map { "\(Format.percent(fraction: sample.pressure)) · \($0.label)" }
-                  } ?? Format.unknown,
-                  isMonospaced: true, colorToken: bucket?.token),
-            .init(label: "Swap used",
-                  value: memory.map { Format.bytes($0.swapUsed) } ?? Format.unknown, isMonospaced: true),
+            .init(label: "Memory pressure", value: interpretation.headline,
+                  isMonospaced: false, colorToken: interpretation.colorToken),
+            .init(label: "Swap used", value: memoryValue { $0.swapUsed.map(Format.bytes) ?? "Unavailable" }, isMonospaced: true),
             .init(label: "Boot volume capacity / free", value: Self.bootVolumeCapacityText(), isMonospaced: true),
         ]
 
@@ -198,22 +203,10 @@ public struct SystemInfoReader: Sendable {
         }.joined(separator: "\n")
     }
 
-    // MARK: - Memory pressure bucket (§5.2.3, provisional)
-
-    static func pressureBucket(_ pressure: Double) -> (label: String, token: String) {
-        if pressure > 0.80 { return ("Critical", "critical") }
-        if pressure >= 0.60 { return ("Warning", "warning") }
-        return ("Normal", "textPrimary")
-    }
-
     // MARK: - Pure formatting helpers (tested from fixtures, no syscalls)
 
     static func firstLine(_ raw: String) -> String {
         raw.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? raw
-    }
-
-    static func coreSplitText(logical: Int, performance: Int, efficiency: Int) -> String {
-        "\(logical) (\(performance) performance, \(efficiency) efficiency)"
     }
 
     static func uptimeText(bootDate: Date, now: Date) -> String {
@@ -272,19 +265,9 @@ public struct SystemInfoReader: Sendable {
     }
 
     /// §5.6.4: "the core count in the footer comes from the SoC identification, not from
-    /// IOReport." The same small table `SummaryModel.npuFooter` keeps for the Summary tile's
-    /// footer -- duplicated rather than shared because `SummaryModel.swift` is out of this
-    /// sub-step's scope, and it is a static data fact, not logic that could drift in behaviour.
-    private static let aneCoreCounts: [(String, Int)] = [
-        ("M1 Ultra", 32), ("M1 Max", 16), ("M1 Pro", 16), ("M1", 16),
-        ("M2 Ultra", 32), ("M2 Max", 16), ("M2 Pro", 16), ("M2", 16),
-        ("M3 Ultra", 32), ("M3 Max", 16), ("M3 Pro", 16), ("M3", 16),
-        ("M4 Max", 16), ("M4 Pro", 16), ("M4", 16),
-    ]
-
+    /// IOReport." `NeuralEngine`'s table is the one the Summary tile's footer reads too.
     static func neuralEngineCoreCountText(chipName: String?) -> String {
-        guard !PrivateAPI.disabled, let chipName else { return Format.unknown }
-        guard let cores = aneCoreCounts.first(where: { chipName.contains($0.0) })?.1 else { return Format.unknown }
+        guard !PrivateAPI.disabled, let cores = NeuralEngine.coreCount(chipName: chipName) else { return Format.unknown }
         return "\(cores)"
     }
 

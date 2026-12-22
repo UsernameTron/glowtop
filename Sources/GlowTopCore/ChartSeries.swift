@@ -92,7 +92,40 @@ public struct SeriesDescriptor: Sendable, Equatable {
     }
 }
 
+/// Explicit elapsed-time positions for an opt-in chart. Ages are seconds before its right edge.
+public struct ChartTimeWindow: Sendable, Equatable {
+    public let sampleAges: [Double]
+    public let seconds: Double
+    public let maximumGap: Double
+
+    public init(sampleAges: [Double], seconds: Double = 60, maximumGap: Double = 2) {
+        self.sampleAges = sampleAges
+        self.seconds = seconds
+        self.maximumGap = maximumGap
+    }
+}
+
 public enum ChartSeries {
+    /// No resampling: retained observations keep their elapsed-time position and value.
+    /// Explicit invalid values and intervals beyond the freshness deadline split paths/fills.
+    public static func timestampedPoints(_ descriptor: SeriesDescriptor, in rect: PlotRect,
+                                         window: ChartTimeWindow) -> [(x: Double, y: Double)] {
+        guard window.seconds > 0, descriptor.axis.max > descriptor.axis.min,
+              descriptor.values.count == window.sampleAges.count else { return [] }
+        var result: [(x: Double, y: Double)] = []
+        var previousAge: Double?
+        for (age, value) in zip(window.sampleAges, descriptor.values) {
+            guard age.isFinite, age >= 0, age <= window.seconds else { continue }
+            if let previousAge, previousAge - age > window.maximumGap || age > previousAge {
+                result.append((.nan, .nan))
+            }
+            let x = rect.x + rect.width * (1 - age / window.seconds)
+            result.append((x, value.isFinite ? rect.y + rect.height * descriptor.axis.normalise(value) : .nan))
+            previousAge = age
+        }
+        return result
+    }
+
     /// One point per sample, newest at the right edge.
     ///
     /// x is indexed against `capacity`, not `values.count`: a buffer holding 10 of 600 samples
@@ -135,7 +168,7 @@ public enum ChartSeries {
     /// a plausible picture built from correct numbers, which is this project's recurring
     /// defect shape.
     public static func autoScale(_ series: [SeriesDescriptor], floor: Double = 1024) -> ChartAxis {
-        let peak = series.flatMap(\.values).max() ?? 0
+        let peak = series.flatMap(\.values).filter(\.isFinite).max() ?? 0
         return ChartAxis(min: 0, max: Swift.max(niceCeiling(peak), floor))
     }
 

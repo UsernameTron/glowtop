@@ -23,11 +23,13 @@ public struct ProcessRowDetail: Sendable, Equatable {
     public let threadsText: String
     public let userText: String
     public let energyText: String
+    public let energyHelp: String
     public let pathText: String
 
     public init(
         pid: Int32, uid: uid_t?, path: String?, pidText: String, name: String, cpuText: String,
-        memoryText: String, threadsText: String, userText: String, energyText: String, pathText: String
+        memoryText: String, threadsText: String, userText: String, energyText: String, pathText: String,
+        energyHelp: String = EnergyScore.explanation
     ) {
         self.pid = pid
         self.uid = uid
@@ -39,6 +41,7 @@ public struct ProcessRowDetail: Sendable, Equatable {
         self.threadsText = threadsText
         self.userText = userText
         self.energyText = energyText
+        self.energyHelp = energyHelp
         self.pathText = pathText
     }
 }
@@ -66,12 +69,16 @@ public struct ProcessesModel: Sendable, Equatable {
     /// rows instead would search a display string rather than the data, and a query matching
     /// the elided middle of a long path would silently match nothing.
     public static func project(
-        _ sample: ProcessSample, sort: ProcessSortKey, ascending: Bool, search: String
+        _ sample: ProcessSample, sort: ProcessSortKey, ascending: Bool, search: String,
+        state: MetricState = .live
     ) -> ProcessesModel {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let filtered = query.isEmpty ? sample.rows : sample.rows.filter { matches($0, query: query) }
-        let sorted = stableSort(filtered, key: sort, ascending: ascending)
-        let rows = sorted.map(project(row:))
+        // §5.5.6: one measure for the whole snapshot, so a search cannot change what the
+        // Memory column means.
+        let measure = ProcessMemory.measure(sample.rows)
+        let sorted = stableSort(filtered, key: sort, ascending: ascending, measure: measure)
+        let rows = sorted.map { project(row: $0, state: state, measure: measure) }
 
         return ProcessesModel(
             rows: rows,
@@ -107,9 +114,27 @@ public struct ProcessesModel: Sendable, Equatable {
     /// Decorated by original index and compared on that index for a tie -- Swift's
     /// `sorted(by:)` is not guaranteed stable, and §8.3 asks for stability by name: "stops the
     /// large block of 0.0 % processes from reshuffling every second."
-    static func stableSort(_ rows: [ProcessRow], key: ProcessSortKey, ascending: Bool) -> [ProcessRow] {
+    ///
+    /// `measure` is §5.5.6's, for the Memory key. Left out, it is taken from `rows`.
+    static func stableSort(_ rows: [ProcessRow], key: ProcessSortKey, ascending: Bool,
+                           measure: MemoryMeasure? = nil) -> [ProcessRow] {
+        let memoryMeasure = measure ?? ProcessMemory.measure(rows)
         let indexed = Array(rows.enumerated())
         let sorted = indexed.sorted { lhs, rhs in
+            if key == .memory {
+                // A row with no figure by this measure sorts last in either direction, as
+                // an unknown CPU share does below.
+                let left = ProcessMemory.bytes(lhs.element, measure: memoryMeasure)
+                let right = ProcessMemory.bytes(rhs.element, measure: memoryMeasure)
+                switch (left, right) {
+                case (nil, nil): return lhs.offset < rhs.offset
+                case (nil, _): return false
+                case (_, nil): return true
+                case let (l?, r?):
+                    if l == r { return lhs.offset < rhs.offset }
+                    return ascending ? l < r : l > r
+                }
+            }
             if key == .cpu {
                 // Unknown CPU sorts last **regardless of direction**: a process with no
                 // baseline yet is not the busiest, and it is not the least busy either --
@@ -130,13 +155,13 @@ public struct ProcessesModel: Sendable, Equatable {
         return sorted.map(\.element)
     }
 
-    /// -1 / 0 / 1, never consulted for `.cpu` -- `stableSort` special-cases that key's
-    /// nil-last rule before reaching here.
+    /// -1 / 0 / 1, never consulted for `.cpu` or `.memory` -- `stableSort` special-cases
+    /// those keys' nil-last rule before reaching here.
     private static func compare(_ lhs: ProcessRow, _ rhs: ProcessRow, key: ProcessSortKey) -> Int {
         switch key {
         case .pid: return compareValues(lhs.pid, rhs.pid)
         case .name: return compareValues(lhs.name.lowercased(), rhs.name.lowercased())
-        case .memory: return compareValues(lhs.residentBytes, rhs.residentBytes)
+        case .memory: return 0
         case .threads: return compareValues(lhs.threadCount, rhs.threadCount)
         case .user: return compareOptionals(lhs.user, rhs.user)
         case .energy: return compareOptionals(lhs.energyImpact, rhs.energyImpact)
@@ -166,7 +191,7 @@ public struct ProcessesModel: Sendable, Equatable {
 
     /// Every column pre-formatted to its final string, so `ProcessesPaneController` draws
     /// strings and computes nothing.
-    private static func project(row: ProcessRow) -> ProcessRowDetail {
+    private static func project(row: ProcessRow, state: MetricState, measure: MemoryMeasure) -> ProcessRowDetail {
         ProcessRowDetail(
             pid: row.pid,
             uid: row.uid,
@@ -174,11 +199,12 @@ public struct ProcessesModel: Sendable, Equatable {
             pidText: String(row.pid),
             name: row.name,
             cpuText: row.cpuPercent.map { Format.percent(points: $0) } ?? Format.unknown,
-            memoryText: Format.bytes(row.residentBytes),
+            memoryText: ProcessMemory.text(row, measure: measure),
             threadsText: String(row.threadCount),
             userText: row.user ?? Format.unknown,
-            energyText: row.energyImpact.map { Format.percent(points: $0) } ?? Format.unknown,
-            pathText: row.path ?? Format.unknown
+            energyText: EnergyScore.text(row.energyImpact, state: state),
+            pathText: row.path ?? Format.unknown,
+            energyHelp: EnergyScore.help(row.energyImpact, state: state)
         )
     }
 }
@@ -199,11 +225,14 @@ public struct ProcessInspectorModel: Sendable, Equatable {
     public let cpuTimeText: String
     public let diskText: String
     public let architectureText: String
+    public let energyText: String
+    public let energyExplanation: String
 
     public init(
         pathText: String, argumentsText: String, parentText: String, startText: String,
         elapsedText: String, uidText: String, userText: String, threadsText: String,
-        memoryText: String, cpuTimeText: String, diskText: String, architectureText: String
+        memoryText: String, cpuTimeText: String, diskText: String, architectureText: String,
+        energyText: String = Format.unknown, energyExplanation: String = EnergyScore.explanation
     ) {
         self.pathText = pathText
         self.argumentsText = argumentsText
@@ -217,6 +246,8 @@ public struct ProcessInspectorModel: Sendable, Equatable {
         self.cpuTimeText = cpuTimeText
         self.diskText = diskText
         self.architectureText = architectureText
+        self.energyText = energyText
+        self.energyExplanation = energyExplanation
     }
 }
 
@@ -226,7 +257,8 @@ extension ProcessesModel {
     /// values are already resolved in 2.1's identity cache and carried on `row`; the rest
     /// cost one `proc_pidinfo(PROC_PIDTASKINFO)`, one `proc_pid_rusage`, one
     /// `sysctl(KERN_PROCARGS2)` and one architecture check, paid exactly once, here.
-    public static func inspector(for row: ProcessRow, in sample: ProcessSample) -> ProcessInspectorModel {
+    public static func inspector(for row: ProcessRow, in sample: ProcessSample,
+                                 state: MetricState = .live) -> ProcessInspectorModel {
         let parentText: String
         if let parentPID = row.parentPID {
             // The parent's *name* is a second lookup into this same snapshot's rows -- `—`
@@ -243,8 +275,12 @@ extension ProcessesModel {
             .map { Format.duration(seconds: Date().timeIntervalSince($0)) } ?? Format.unknown
 
         let taskInfo = Self.readTaskInfo(pid: row.pid)
-        let memoryText = taskInfo.map {
-            "\(Format.bytes(row.residentBytes)) resident · \(Format.bytes($0.pti_virtual_size)) virtual"
+        // §5.5.6: the footprint first where the row has one, since that is the column's
+        // figure; resident and virtual size beside it.
+        let memoryText = taskInfo.map { info -> String in
+            let rest = "\(Format.bytes(row.residentBytes)) resident · \(Format.bytes(info.pti_virtual_size)) virtual"
+            guard let footprint = row.footprintBytes else { return rest }
+            return "\(Format.bytes(footprint)) footprint · \(rest)"
         } ?? Format.unknown
         let cpuTimeText = taskInfo.map {
             "\(Format.duration(seconds: Self.seconds($0.pti_total_user))) user · "
@@ -269,7 +305,9 @@ extension ProcessesModel {
             memoryText: memoryText,
             cpuTimeText: cpuTimeText,
             diskText: diskText,
-            architectureText: Self.architecture(pid: row.pid)
+            architectureText: Self.architecture(pid: row.pid),
+            energyText: EnergyScore.text(row.energyImpact, state: state),
+            energyExplanation: "Captured when this inspector opened. " + EnergyScore.help(row.energyImpact, state: state)
         )
     }
 

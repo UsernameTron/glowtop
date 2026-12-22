@@ -157,6 +157,66 @@ public enum IOReport {
     }
 }
 
+/// A baseline is different from a failed read. Values carry the timestamps of the two
+/// counters that actually produced the delta, not the time a caller last attempted a read.
+public enum IOReportSampleDelta: Sendable {
+    case warming
+    case failure(reason: String)
+    case value(channels: [IOReportChannel], startedAt: ContinuousClock.Instant,
+               sampledAt: ContinuousClock.Instant)
+}
+
+/// Owns the paired sample/time baseline. The injected operations let fixtures exercise
+/// failed reads, failed deltas, too-soon reuse and recovery without private hardware.
+final class IOReportDeltaSampler<Sample> {
+    private let read: () -> Sample?
+    private let delta: (Sample, Sample) -> [IOReportChannel]?
+    private let release: (Sample) -> Void
+    private var previous: (sample: Sample, at: ContinuousClock.Instant)?
+
+    init(read: @escaping () -> Sample?, delta: @escaping (Sample, Sample) -> [IOReportChannel]?,
+         release: @escaping (Sample) -> Void) {
+        self.read = read
+        self.delta = delta
+        self.release = release
+    }
+
+    deinit { reset() }
+
+    func reset() {
+        if let previous { release(previous.sample) }
+        previous = nil
+    }
+
+    func sample(at now: ContinuousClock.Instant, effectiveInterval: Duration) -> IOReportSampleDelta {
+        if let previous,
+           SampleInterval.classify(from: previous.at, to: now, effectiveInterval: effectiveInterval) == .toosoon {
+            return .warming
+        }
+        guard let current = read() else {
+            reset()
+            return .failure(reason: "IOReport sample failed")
+        }
+        guard let previous else {
+            self.previous = (current, now)
+            return .warming
+        }
+        if SampleInterval.classify(from: previous.at, to: now, effectiveInterval: effectiveInterval) == .stale {
+            release(previous.sample)
+            self.previous = (current, now)
+            return .warming
+        }
+        guard let channels = delta(previous.sample, current) else {
+            release(current)
+            reset()
+            return .failure(reason: "IOReport delta failed")
+        }
+        release(previous.sample)
+        self.previous = (current, now)
+        return .value(channels: channels, startedAt: previous.at, sampledAt: now)
+    }
+}
+
 /// Owns one IOReport subscription and its subscribed-channels dictionary, releasing both in
 /// `deinit`. **Not** a struct: a struct's caller could copy it and release the same CF
 /// object twice, or drop it without releasing at all. `init?` returns `nil` on any failure
@@ -165,7 +225,7 @@ public enum IOReport {
 public final class IOReportSubscription: @unchecked Sendable {
     private let subscription: UnsafeMutableRawPointer
     private let subbedChannels: UnsafeMutableRawPointer
-    private var previousSample: UnsafeMutableRawPointer?
+    private let sampler: IOReportDeltaSampler<UnsafeMutableRawPointer>
 
     public init?(group: String, subGroup: String? = nil) {
         guard IOReport.available else { return nil }
@@ -178,33 +238,31 @@ public final class IOReportSubscription: @unchecked Sendable {
         }
         subscription = sub
         self.subbedChannels = subbedChannels
+        sampler = IOReportDeltaSampler(
+            read: { IOReport.createSamples(sub, subbedChannels) },
+            delta: { previous, current in
+                guard let delta = IOReport.createSamplesDelta(previous, current) else { return nil }
+                defer { IOReport.releaseRaw(delta) }
+                return IOReport.decodeChannels(delta)
+            },
+            release: IOReport.releaseRaw
+        )
     }
 
     deinit {
-        if let previousSample { IOReport.releaseRaw(previousSample) }
+        sampler.reset()
         IOReport.releaseRaw(subbedChannels)
         // `subscription` itself is not released: every reference implementation of this
         // private API treats it as a handle rather than a CF object, and it lives for this
         // instance's lifetime -- the app's lifetime, for every wave-2 provider.
     }
 
-    /// `nil` on the first call (no baseline yet -- the caller returns `.warming`, per
-    /// §5.0.3) and whenever a sample fails; a channel list on every call after that.
-    public func sampleDelta() -> [IOReportChannel]? {
-        guard let sample = IOReport.createSamples(subscription, subbedChannels) else { return nil }
+    public func resetBaseline() { sampler.reset() }
 
-        guard let previous = previousSample else {
-            previousSample = sample
-            return nil
-        }
-
-        defer {
-            IOReport.releaseRaw(previous)
-            previousSample = sample
-        }
-
-        guard let delta = IOReport.createSamplesDelta(previous, sample) else { return nil }
-        defer { IOReport.releaseRaw(delta) }
-        return IOReport.decodeChannels(delta)
+    public func sampleDelta(
+        at now: ContinuousClock.Instant = ContinuousClock().now,
+        effectiveInterval: Duration = SampleRate.hz1
+    ) -> IOReportSampleDelta {
+        sampler.sample(at: now, effectiveInterval: effectiveInterval)
     }
 }

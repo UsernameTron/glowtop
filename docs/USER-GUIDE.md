@@ -44,6 +44,10 @@ no menu-bar icon.
 The window is always dark. That is by design: the bright neon marks are built to
 be read against a near-black background, and there is no light mode.
 
+The first time GlowTop opens, it sizes its window to the screen it opens on: larger on a
+large external display, the standard size on a laptop's own screen. After that it
+remembers the size and place you left it.
+
 **Left side: the sidebar.** A list of pages. Click one, or press its keyboard
 shortcut, to show it on the right.
 
@@ -71,96 +75,160 @@ layout GlowTop is modeled on. Every page is included; there is no paid tier.
 **Bottom strip: the status bar.** Always visible. Reads something like:
 
 ```
-Native providers healthy · 1138 processes · Generation 4218        14:32:07
+Readings are current · 1138 processes · Generation 4218        14:32:07
 ```
 
-In Simple mode the left side is one sentence: `Your Mac is running normally.`,
-or what is happening instead — `Google Chrome is using most of the processor.`,
-`Memory is nearly full — closing an app or two will help.`, `Your Mac is hot and
-is slowing itself down to cool off.` If sampling stops or a reading is
-unavailable, it says that instead, because those matter more.
+In Simple mode the left side describes what current readings support, such as
+`Memory pressure is high.` The banner offers the next step. Missing readings
+remain explicit, including when a known problem also needs attention. Processor
+activity alone does not establish a problem or identify the app responsible.
 
 In Technical mode the same strip reads like this:
 
-- **Native providers healthy** means every gauge is getting real data. If a few
+- **Readings are current** means the monitored sources are providing current data. If a few
   readings are unavailable on your Mac, this changes to `2 providers unavailable`
-  in yellow. Hover over it to see which ones and why.
+  in yellow. Hover over it to see which ones and why. A reading your version of macOS
+  does not provide at all, such as the Neural Engine on macOS 27, is listed there but not
+  counted, so the line can still read current.
 - **1138 processes** is how many programs are running right now, including the
   hundreds macOS runs for you in the background.
 - **Generation 4218** is a counter that ticks up ten times a second. If it ever
   stops moving, the dashboard has frozen and its numbers are stale. It is the
   quickest honesty check on the whole screen.
-- **Sampling stalled** in red means exactly that. Switch to the Summary page
-  (⌘1) and press ⌘R to force a fresh reading.
+- **Sampling stalled** means the readings are stale. Press ⌘R to request a fresh reading.
 - The clock on the right is just the time.
 
 ---
 
 ### Simple and Technical
 
-GlowTop opens in **Simple mode**: plain labels, a one-word verdict on each card,
-a hover explanation, and a sentence at the bottom of the window saying what your
-Mac is doing. This guide describes Simple mode and gives the Technical names in
-parentheses.
+GlowTop opens in **Simple mode**. A banner at the top explains what the current readings
+support and offers a next step when needed. Busy hardware is ordinary activity, not a fault.
+Missing or stale readings limit what GlowTop can conclude. The banner continues updating
+when you change pages.
 
-`View › Use Technical Labels` switches to the engineering names and numbers —
-`CPU OVERVIEW` instead of `PROCESSOR`, `20 GB resident / 48 GB` instead of
-`20 GB of 48 GB in use`, and the status bar's `Native providers healthy · 1138
-processes · Generation 4218` instead of a sentence. The readings themselves are
-identical in both modes; only the words change. GlowTop remembers your choice.
+`View › Use Technical Labels` retains engineering labels and supporting measurements.
+Both modes use the same memory-pressure interpretation and honest Neural Engine power.
+GlowTop remembers your choice. **Details** buttons, on the Memory card and on six of the
+small tiles, explain the source, sample age, quantities and limitations without hiding
+them behind a hover gesture.
 
 | Simple | Technical |
 |---|---|
 | PROCESSOR | CPU OVERVIEW |
 | BUSIEST APPS | TOP CPU PROCESSES |
-| MEMORY, "20 GB of 48 GB in use" | MEMORY UTILIZATION, "20 GB resident / 48 GB" |
-| POWER DRAW · GRAPHICS · AI CHIP · TEMPERATURE | ENERGY · GPU 0 · NPU 0 · THERMALS |
-| Spilled to disk | Swap |
-| ID, CPU use, Battery use, Location (Processes table) | PID, CPU %, Energy, Path |
+| MEMORY | MEMORY (Summary) · MEMORY ALLOCATION (Performance) |
+| POWER DRAW · GRAPHICS · NEURAL ENGINE · TEMPERATURE | ENERGY · GPU 0 · NEURAL ENGINE · THERMALS |
+| GRAPHICS MEMORY · FANS | GPU MEMORY · COOLING |
+| Energy score | Energy score |
 
 ---
 
 ## 3. Reading the Summary page
 
-The Summary page is a fixed grid of cards. Nothing moves around or hides when
-you resize the window; if the window is short, the page scrolls.
+Memory leads the Summary page, followed by the processor and busiest-app cards and then
+the eight smaller tiles. Larger type and more spacing keep labels separate from readings
+and charts. Shorter windows scroll; narrower windows place the busiest-app list beneath
+the processor row. In a wide window, as on a 5K or 6K display, the eight tiles sit in two
+rows of four instead of three rows, and a window taller than the page gives the tile
+charts the extra height. All twelve process rows remain available. Card text and accessible values describe
+the same measurements. Color identifies hardware as well as status, so
+always read the label: a busy CPU or graphics processor does not by itself need attention.
 
-Every card follows the same pattern: a small grey title in the top-left, one
-big colored number (the headline), a chart or meter in the middle, and a line
-of small grey detail at the bottom (the footer). Most cards also carry a
-one-word verdict on the right of that line: `Normal`, `Busy`, `Warm`, `Hot`,
-`Low on memory`. The verdict is the fastest way to read the page. Three cards
-have none on purpose: the four meters, BUSIEST APPS (a list, not a reading),
-and POWER DRAW (watts are not good or bad; the heat they cause is, and
-TEMPERATURE already says so). A card with no live reading shows no verdict at
-all. Hover any card for a sentence explaining what it shows. Colors are consistent across
-the whole app: **green is the processor, magenta is memory, blue is graphics
-and network, yellow is energy, orange is heat, red is a warning or a limit.**
+VoiceOver can navigate metric groups, values, freshness and chart summaries on Summary,
+Performance and Power & Freq. Use Tab or Shift–Tab to reach a Details button; it scrolls
+into view in a shorter window. Space or Return opens its selectable text, Command–Down
+reaches the end, and Escape closes it and returns focus to the button. Values update
+without repeated spoken announcements.
 
-### 3.1 The four vertical meters (top-left)
+### 3.1 MEMORY (first row, full width)
+
+Start with the health headline. A short guidance line appears when needed; **Details**
+contains the full explanation, source and age:
+
+- **Memory is comfortable:** no action is needed for memory.
+- **Memory is under pressure:** macOS is working harder to make room. If the Mac feels slow,
+  closing an unused app or browser tab may help.
+- **Memory pressure is high:** closing unused work may help; save your work before quitting.
+- **Unavailable or stale:** GlowTop cannot give a current memory verdict.
+
+Four separate quantities explain the current allocation:
+
+| Reading | Meaning |
+|---|---|
+| **Allocated / physical** | Resident memory compared with the RAM installed in the Mac. High allocation alone is not a problem. |
+| **Compressed** | Physical memory holding compressed pages. This is already included in Allocated, not extra memory to add to it. |
+| **Reclaimable** | Inactive and speculative pages that macOS may reuse. This is not a promise of free capacity. |
+| **Swap** | Space used on disk for swapped memory. It can remain after pressure recovers. **Unavailable** means the read failed; **0 B** means the read succeeded and found none. While the Mac is actively moving memory to or from disk, the label also shows how fast, e.g. `Swap · 12.4 MB/s`. |
+
+**Allocated** is the largest figure, with the Mac's physical RAM beside it. The capacity
+bar underneath compares allocation with installed RAM; its brighter portion is compressed
+memory already included in allocation. The remaining track is not a promise of free memory.
+Missing or invalid capacity hides the bar, while a genuine zero leaves an empty track.
+
+The memory accent identifies quantities and comfortable history; it does not indicate
+high pressure. Read the health headline for the current assessment.
+
+**Allocation · last 60 seconds** shows allocated memory as a glowing line against physical
+RAM capacity, from zero at the bottom to installed RAM at the top. The scale stays fixed,
+so small changes are not exaggerated. Flat readings remain flat; missing samples stay gaps.
+Stale history dims and loses its live endpoint. Compressed memory is already included in
+allocation; reclaimable memory is not guaranteed free capacity.
+
+**Largest processes** lists the three biggest readable individual processes by memory
+footprint, the same figure Activity Monitor's Memory column uses. GlowTop's own Processes
+page still sorts its Memory column by memory in RAM, so the two lists can order a
+compressed app differently. Footprint includes memory that
+has been compressed or moved to swap, so an app keeps its place in the list when macOS
+pushes it out of RAM. The caption under the list names the figure in use. Details lists the
+top five. Restricted processes may be missing, and several processes can belong to
+one app. Their readings do not sum to system allocation and do not prove which process caused
+pressure. Stale rows say **Last reading**. **View processes** opens the full Processes page
+with Memory sorted largest first and any previous search cleared.
+The glowing bars compare each process with the largest of these three readings. They are
+relative comparisons, not shares of installed RAM, and must not be added together.
+
+**Pressure · last 60 s** shows the OS state at each measured time, from **−60 s** to
+**Now**. Missing readings remain gaps; a newly opened app has only the history collected so
+far. The state is not calculated from allocation or swap size.
+
+Detailed stacked allocation history is on **Performance (⌘2)**, with a legend for its bands. GlowTop's
+allocated quantity is active + wired + compressor pages, not a reconstruction of Activity
+Monitor's “Memory Used”. **Details** explains the formula, age, and source.
+
+### 3.2 The four vertical meters (second row, left)
 
 Four thin columns of 40 small bars that light up from the bottom, like a level
 meter on a stereo.
 
 | Meter | Color | What it shows | Reading it |
 |---|---|---|---|
-| CPU | green | How busy the processor is overall | Idle Macs sit under 10%. Sustained 80%+ means something heavy is running. |
-| SPEED | red | How fast the processor is running compared to its top speed | Label reads `Auto` because macOS controls this itself. Rises under load, drops at idle. |
-| TEMP | orange | The hottest sensor on the chip | Room-temperature idle is 30–45 °C. 90 °C+ under load is normal for a laptop; the Mac slows itself down before harm. |
-| GRAPHICS | blue | How busy the graphics processor is | Near zero unless you are gaming, editing video, or running a local AI model. |
+| CPU | green | How busy the processor is overall | Higher activity means more work; it does not establish a problem. |
+| SPEED | red | Processor speed when available | `Auto` means macOS manages speed. Power & Freq shows supported clock measurements. |
+| TEMP | orange | The hottest readable sensor on the chip | A temperature alone does not establish a fault. The cooling assessment uses macOS thermal pressure. |
+| GRAPHICS | blue | How busy the graphics processor is | Ordinary apps can use graphics. Activity does not identify a workload or establish a problem. |
 
 (In Technical mode these read `CPU`, `CLOCK`, `TEMP` and `GPU`.)
 
-### 3.2 PROCESSOR (top-center)
+### 3.3 PROCESSOR (second row, center)
 
 (Technical: CPU OVERVIEW.) The big green number is total processor use.
-Directly under it is a row of tiny horizontal bars, one per core, each tagged
-`F` (fast core) or `E` (efficient core) — `P` and `E` in Technical mode. This row is the most useful thing on the page: a total of
+Directly under it is a row of tiny horizontal bars, one per core, each tagged with a
+letter for its kind of core. On a Mac with fast and efficient cores that is `F` and `E`
+(`P` and `E` in Technical mode). A chip with super and performance cores and no efficient
+ones, as in the 2026 Mac Studio, shows `S` and `P`, and the dimmer letters mark the slower
+of the two kinds. This row reveals work the total can hide: a total of
 7% looks calm, but if one bar is fully lit, a single program has pinned one
-core. The total hides that. The row shows it.
+core. The total hides that. The row shows it. The bars are grouped the way the chip
+groups its cores, with a wider gap between groups. If GlowTop cannot tell which bar
+belongs to which kind of core, it shows the bars with no letters instead of guessing.
 
-Below the bars is a chart of the last 60 seconds, newest at the right edge,
+Below the bars is a chart of recent samples, newest at the right edge,
 scrolling left continuously:
+
+Numeric histories cover about a minute during normal foreground sampling and can span
+longer after the app samples less often in the background. Failed readings leave gaps.
+The separate memory-pressure strip always shows the latest elapsed minute.
 
 - **Green line, shaded underneath** – total processor use (0–100%, left axis).
 - **Orange line** – chip temperature (right axis, in °C).
@@ -170,57 +238,41 @@ scrolling left continuously:
   app is doing it.
 
 The footer names how many cores the chip has, for example `10 fast cores · 4
-efficient cores`.
+efficient cores` or `6 super cores · 12 performance cores`.
 
-### 3.3 BUSIEST APPS (top-right)
+### 3.4 BUSIEST APPS (second row, right)
 
 (Technical: TOP CPU PROCESSES.) The twelve programs using the most processor right now, refreshed once a
 second. Columns are the process number (PID), its name, its processor use, its
-graphics use, and its memory. Rows slide into their new order rather than
-jumping, so you can follow one with your eye.
+graphics use, and its memory. Rows update once a second into fixed slots, so their text
+stays separate when the ranking changes or the window is resized.
 
 - To inspect or quit one of these programs, press ⌘3 and find it on the
   Processes page.
 - A `—` in the GPU column means macOS would not let GlowTop inspect that
   particular program. It is not a zero.
 
-### 3.4 MEMORY (second row, full width)
-
-(Technical: MEMORY UTILIZATION.) The magenta headline reads like `20.3 GB of
-48 GB in use` — `20.3 GB resident / 48 GB` in Technical mode. It is the
-memory currently occupied. It is GlowTop's own measurement and it will not
-match Activity Monitor's "Memory Used" figure exactly. Both are right; they
-count slightly different things.
-
-The horizontal meter on the left is the same number as a fill level. The chart
-on the right is 60 seconds of history, stacked in layers from the bottom:
-
-1. **Brightest magenta** – memory macOS cannot move (wired).
-2. **Medium magenta** – memory apps are actively using.
-3. **Purple** – memory macOS has squeezed to fit more in.
-4. **Dim purple** – recently used memory macOS keeps around in case it is
-   needed again. This layer gives itself up first when something new needs room.
-
-The unfilled space at the top is free memory. A thin **red line** that appears
-above the stack is swap: memory that has spilled onto the disk because there
-was no room. A little swap is fine. A rising red line while the Mac feels
-sluggish is the classic sign of too many apps open for the memory installed.
-
-The footer spells out, in gigabytes, how much can be freed, how much is
-free, and how much has spilled to disk (Technical: Reclaimable, Free, Swap).
-The verdict comes from macOS's own memory-pressure signal: `Normal`,
-`Getting full`, or `Low on memory`.
-
-### 3.5 The six small tiles (bottom two rows)
+### 3.5 The eight small tiles (bottom rows)
 
 | Tile | Headline | Chart | Footer | Notes |
 |---|---|---|---|---|
 | DISKS (green) | Read and write speed, e.g. `R 12.4 · W 3.1 MB/s` | Solid line reads, dashed line writes | `R reading · W writing · 4 drives` | Includes every drive attached, not just the boot disk. |
 | NETWORK (blue) | Data coming in and going out, e.g. `↓ 148.2 · ↑ 22.6 KB/s` | Solid line received, dashed line sent | The active network interface and its address | Units scale automatically from bytes to megabytes. |
-| POWER DRAW (yellow) | Power the chip is drawing right now, in watts | 60 seconds of history | `Plugged in` or `Running on battery` | Idle is a few watts. Heavy work on a laptop can be 30–60 W. No verdict, on purpose. |
-| GRAPHICS (blue) | Graphics processor use | 60 seconds of history | Chip name and graphics core count | |
-| AI CHIP (red) | Neural Engine use | **No chart, on purpose** | Neural Engine core count | The Neural Engine is the hardest part of the chip to read. When it is busy, usually a local AI model is running. Often reads `—`, and that is honest, not broken. |
-| TEMPERATURE (orange) | Hottest sensor | Up to four sensors, brightest is hottest | `Cooling is keeping up`, `Warming up — still at full speed`, `macOS is slowing things down to cool off`, or `macOS is slowing down sharply to cool off` | The last two mean macOS is throttling to stay cool. The verdict follows the same signal: `Normal`, `Warm`, `Hot`, `Critical`. |
+| POWER DRAW (yellow) | Power the chip is drawing right now, in watts | Recent samples | `Plugged in` or `Running on battery` | Available chip channels only; not whole-Mac power. Higher power alone is not a health warning. On macOS 27 the processor's share is an estimate, so the number is shown with a leading `~` (for example `~19.7 W`) and Details say so (see Package Power under Power & Frequency). |
+| GRAPHICS (blue) | Graphics processor use | Recent samples | Chip name and graphics core count | |
+| NEURAL ENGINE (red accent) | Power in watts or milliwatts | No chart on Summary | Power from energy readings | Private IOReport energy counters divided by elapsed time. Low power alone is not a fault. This excludes AI work on the CPU/GPU and cannot identify an app or workload. Details explain availability and limits. |
+| TEMPERATURE (orange) | Hottest sensor | Up to four sensors, brightest is hottest | macOS thermal-pressure description | Pressure, rather than a fixed temperature cutoff, informs guidance. High temperature does not prove a particular throttling rate. Public thermal pressure can remain available when raw sensors are unavailable. |
+| GRAPHICS MEMORY (blue) | Memory the graphics processor is holding, e.g. `36 GB` | The last minute, drawn as a share of the limit, so the space above the line is the room left | `75.0% of 48 GB limit` | The limit is what macOS advises, not a wall. A large AI model or game that needs more can still load; the Mac then makes room by compressing and swapping other memory, and the Memory card says whether that is happening. No verdict is given: how much is a lot depends on what you are running. The footer can read past 100% when the graphics processor is holding more than the limit. |
+| FANS (orange) | Speed of the fastest fan, e.g. `1320 rpm` | The last minute, against the fans' own top speed | `2 fans · 16.0% of range` | Fans speed up to carry heat away and slow down afterwards. A fast fan is the Mac doing its job, not a fault. A Mac with no fans shows a dash here, which is normal for that Mac. GlowTop only reads fan speed and never changes it. Percent of range is where a fan sits between its own slowest and fastest speed, so a fan idling at its slowest reads `0.0%` while the chart, which counts from zero, still shows a line. |
+
+The DISKS, NETWORK, POWER DRAW, NEURAL ENGINE, GRAPHICS MEMORY and FANS tiles each have a
+**Details** button. DISKS lists every drive with its own read and write speed, and says
+whether it is internal or external. NETWORK lists every connection (Ethernet, Wi-Fi and
+others) with its link speed. POWER DRAW splits the total between processor, graphics and
+Neural Engine. A Details button is greyed out for the first second, until there is
+something to show. When macOS names the active connection, the NETWORK footer reads like
+`Ethernet (en0) · 10 Gb/s · 192.168.1.42`. The middle figure is the link speed: the most
+the connection can carry, in bits per second, not how much is moving now.
 
 ### 3.6 The three "not a number" states
 
@@ -230,8 +282,8 @@ uses three distinct looks, and it is worth learning them:
 | You see | It means | What to do |
 |---|---|---|
 | `···` (three grey dots), empty meter | **Warming up.** The reading needs two measurements and only has one so far. | Wait a second. It appears right after launch, after ⌘R, and after un-pausing. |
-| `—` (a dash), and the card says `Unavailable on this Mac` | **Cannot read this on your Mac.** Usually a private Apple interface that changed with a macOS update. | Nothing. The rest of the app is unaffected. Hover the status bar's health phrase to see the reason. |
-| Everything dimmed to a third of its brightness | **Stalled.** The reading has not updated in over two seconds. | Press ⌘R. If it keeps happening, quit and reopen GlowTop. |
+| `—` (a dash), with unavailable text | **No usable reading.** The reason may be unsupported telemetry, an unreadable channel or an explicit permission error. | Read Details for the known reason. An unspecified failure is not proof of a permission problem. |
+| Everything dimmed to a third of its brightness | **Stale.** The reading missed its freshness window: two seconds, or twice the expected interval when sampling is reduced behind another window. | Press ⌘R. If it keeps happening, quit and reopen GlowTop. |
 
 ---
 
@@ -241,9 +293,16 @@ uses three distinct looks, and it is worth learning them:
 
 The same processor and memory data as Summary, but bigger and per core. The
 top card shows every core as its own bar with its own percentage, grouped as
-`Fast` and `Efficient` cores (`P` and `E` in Technical mode). Use it when Summary's tiny core strip
-shows one bar lit and you want to know which core and how much. Below are 60
-seconds of processor history and 60 seconds of memory history at full height.
+`Fast` and `Efficient` cores (`P` and `E` in Technical mode), or under the chip's own
+names where it has other kinds, such as `Super` and `Performance`. Use it when Summary's tiny core strip
+shows one bar lit and you want to know which core and how much. Below are recent
+processor and memory-allocation histories. The cards keep readable minimum heights, so
+short windows scroll instead of squeezing labels into the charts.
+
+The memory chart labels **Wired, Active, Compressed, and Reclaimable** bands. Its separately
+labelled dashed **Swap** overlay is not part of the physical-memory stack. The chart shows
+recent samples; only the separate pressure strip is explicitly the last 60 seconds. A failed
+swap read leaves a gap in that overlay while other readings remain visible.
 
 ### Processes (⌘3)
 
@@ -255,8 +314,17 @@ Everything running on the Mac, one row each, refreshed once a second.
   busiest first. Rows keep their place while you scroll; the list never jumps
   back to the top on refresh.
 - **Columns:** ID (the process number), Name, CPU use, Memory, Threads, User
-  (who owns it), Battery use (relative impact, 0–100), Location (where the
-  program lives). In Technical mode these read PID, CPU %, Energy and Path.
+  (who owns it), Energy score, Location (where the program lives). In Technical mode
+  the other headings include PID, CPU % and Path; Energy score keeps the same name.
+- **Memory** is the process's footprint, the figure Activity Monitor's Memory column
+  shows. It counts memory macOS has compressed or moved to swap, so a large app that
+  has been pushed out of RAM still shows its real size. Summary's process list, the
+  Memory card and Services use the same figure. A dash means macOS has not reported a
+  footprint for that process yet. The inspector also gives resident and virtual size.
+- **Energy score:** 100 is the highest measured process this update; 50 is half that
+  reported energy increase. This is not battery percentage or watts. Scores can sum above
+  100 and can change when other processes change. Filtering does not reset the scale.
+  A dash means no relative score can be calculated; a retained old score is labelled stale.
 - **Double-click** a row, or press ⌘I, to open an inspector with the full path,
   how long it has run, its parent, and its lifetime totals.
 
@@ -337,17 +405,28 @@ ones it can read reliably. A short honest list beats a long guessed one.
 
 The chip in detail, in three stacked cards.
 
-1. **Frequency Residency.** One column per group of cores (`P0`, `P1`, `E`).
-   Each column is a stack of bands showing how much of the last 60 seconds the
+1. **Frequency Residency.** One column per group of cores (`P0`, `P1`, `E`, or `S`, `P0`,
+   `P1` on a chip with super and performance cores). A column GlowTop cannot match to a
+   kind of core carries the system's own name for it, such as `PCPU`.
+   Each column is a stack of bands showing how much of each recent sample interval the
    cores spent at each speed step. Brighter means faster; the dim band at the
    bottom is time spent asleep. A thin line traces the average speed. The
    caption gives the live average in GHz.
 2. **DVFS States.** The same information as a bar chart: one bar per speed
-   step, height is the share of time spent there. Mostly tall bars on the left
+   step, height is its average share across valid samples. The footer gives the sample count.
+   Mostly tall bars on the left
    means the chip has been idling; tall bars on the right mean sustained load.
-3. **Package Power.** Total watts, split into layers for processor, graphics,
-   Neural Engine, and memory. The processor and graphics numbers were checked
-   against Apple's own `powermetrics` tool in September 2026 and agree.
+3. **Package Power.** Sum of available reported channels, split into layers for
+   processor, graphics, Neural Engine, and memory. This is not whole-Mac or battery
+   power. A September 2026 `powermetrics` capture supported the processor/graphics
+   conversion on one Mac. Neural Engine and memory power were not independently calibrated.
+   On macOS 27 the energy counters GlowTop reads do not advance. There the processor
+   figure is an estimate worked out from the power manager's own samples, which sort
+   each reading into steps of 2 W, graphics comes from the one counter that still
+   moves, and the Neural Engine and memory layers show no value. The estimate was
+   checked against the graphics counter on one Mac Studio (within about 20 %) and has
+   not been compared with `powermetrics`. An estimated figure is shown with a leading
+   `~`, and the tile's Details mark it as an estimate.
 
 ### Connections (⌘9)
 
@@ -454,9 +533,9 @@ changes one, that tile goes dark instead of showing a wrong number. Everything
 else keeps working.
 
 **Why does the memory number differ from Activity Monitor?**
-They measure slightly different things. GlowTop's "resident" figure is the
-memory actually occupied right now. Activity Monitor's "Memory Used" adds some
-categories and subtracts others. Neither is wrong.
+The allocation formulas differ. GlowTop sums active, wired, and compressed pages;
+Details shows the formula and sources. Health uses the kernel's pressure state,
+not that allocation total. GlowTop does not recreate Activity Monitor's pressure graph.
 
 **Why does free disk space differ from Finder?**
 Finder counts space macOS could free by throwing away snapshots and caches.
@@ -464,11 +543,11 @@ GlowTop shows the space that is free right now and notes how much more is
 purgeable.
 
 **My Mac feels slow. Where do I look?**
-Summary first. If the CPU meter is high, check the Top CPU Processes card for
-the name. If the memory chart has a rising red swap line, you have more open
-than the memory can hold; close something. If the Thermals footer says
-anything other than nominal, the Mac is slowing itself to cool down; give it
-airflow and a minute.
+Start with Summary's status and next step. High memory pressure may improve if you
+close an unused app or browser tab after saving work. For high cooling pressure,
+pause demanding work and keep vents clear. The busiest-app list shows measured CPU
+activity; it does not establish which app caused a slowdown. High allocation,
+existing swap, or a short CPU spike alone does not establish a problem.
 
 **The numbers are frozen.**
 Check the status bar. If it says `Paused`, switch to the Summary page (⌘1) and

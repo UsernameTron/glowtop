@@ -10,6 +10,14 @@ import IOKit
 public struct GPUProvider: MetricProvider {
     public let id = ProviderID.gpu
     public let nominalInterval = SampleRate.hz2
+    public var samplingDivisor: Int = 1 {
+        didSet {
+            if samplingDivisor != oldValue {
+                subscription?.resetBaseline()
+                lastValue = nil
+            }
+        }
+    }
 
     private var subscription: IOReportSubscription?
     private var subscriptionInitialized = false
@@ -34,9 +42,10 @@ public struct GPUProvider: MetricProvider {
         let now = ContinuousClock().now
 
         if let subscription {
-            guard let channels = subscription.sampleDelta() else {
-                return .warming // no baseline yet -- §5.0.3, not a failure worth falling back for
-            }
+            switch subscription.sampleDelta(at: now, effectiveInterval: nominalInterval * max(1, samplingDivisor)) {
+            case .warming: return .warming
+            case .failure: break // registry fallback below; failure is not a fresh cached value
+            case .value(let channels, _, let sampledAt):
             if let channel = channels.first(where: { !$0.states.isEmpty }),
                let result = Self.gpuUtilization(states: channel.states) {
                 let sample = GPUSample(
@@ -45,7 +54,8 @@ public struct GPUProvider: MetricProvider {
                     idleStateName: result.idleStateName
                 )
                 lastValue = sample
-                return .value(sample, timestamp: now)
+                return .value(sample, timestamp: sampledAt)
+            }
             }
         }
 
@@ -60,9 +70,8 @@ public struct GPUProvider: MetricProvider {
             return .value(sample, timestamp: now)
         }
 
-        // Both paths produced nothing usable this tick (§5.6.5's zero/negative-delta case).
-        // Hold the last good reading rather than flicker to unavailable on a single bad tick.
-        if let lastValue { return .value(lastValue, timestamp: now) }
+        // Neither path supplied a measurement. The store retains the previous value for
+        // context, but its state must not call a failed read live.
         return .unavailable(reason: "IOReport subscription failed")
     }
 

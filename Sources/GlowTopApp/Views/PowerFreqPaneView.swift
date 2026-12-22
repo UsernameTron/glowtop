@@ -54,6 +54,7 @@ final class PowerFreqPaneView: NSView {
     private var laidOutColumns = 0
     private var lastPlottedSignature: Int = 0
     private var lastScrollStep: Int = -1
+    private lazy var metricAccessibility = MetricAccessibility(host: self, namespace: "Power and frequency")
 
     // MARK: - §6.2's link and §6.7's counter
 
@@ -101,6 +102,7 @@ final class PowerFreqPaneView: NSView {
             needsLayout = true
         }
         applyText(model)
+        updateAccessibility()
 
         // A chart redraws when a plotted value changed, not on every tick.
         let signature = plotSignature(model)
@@ -336,10 +338,15 @@ final class PowerFreqPaneView: NSView {
     // MARK: - Layout
 
     private var contentWidth: CGFloat { bounds.width - CardMetrics.outerPadding * 2 }
+    private var canLayoutCards: Bool {
+        CardMetrics.canLayout(bounds, cards: cardFrames(), minimumInnerWidth: 88)
+    }
 
     override func layout() {
         super.layout()
+        guard canLayoutCards else { return }
         layoutCards()
+        updateAccessibility()
         // §5.6.3's tooltip over card 3's footer, and only there (`NSView.toolTip` would
         // fire over all three cards). `removeAllToolTips()` first: `layout()` runs on every
         // resize and `addToolTipRect` accumulates. A pane laid out before its first sample
@@ -387,6 +394,40 @@ final class PowerFreqPaneView: NSView {
         ]
     }
 
+    private func updateAccessibility(force: Bool = false) {
+        guard let model, canLayoutCards else { return }
+        let frames = cardFrames()
+        let columns = model.columns.enumerated().map { index, column in
+            MetricAccessibility.Value(id: column.label, label: "Cluster \(column.label)",
+                                      value: MetricAccessibility.value(column.caption, state: column.state),
+                                      rect: columnRect(index, of: model.columns.count,
+                                                       in: residencyPlotRect(frames[0])))
+        }
+        let distribution = model.columns.enumerated().map { index, column in
+            let largest = column.bins.enumerated().sorted { $0.element.share > $1.element.share }.prefix(3)
+            let summary = largest.map { entry in
+                "\(entry.element.label ?? "State \(entry.offset)"): \(Format.percent(fraction: entry.element.share))"
+            }.joined(separator: ". ")
+            return MetricAccessibility.Value(id: column.label, label: "Cluster \(column.label) frequency distribution",
+                                              value: MetricAccessibility.value(summary.isEmpty ? "Distribution unavailable" : summary,
+                                                                               state: column.state),
+                                              help: "Largest recorded state shares. \(model.spanFooter).",
+                                              rect: columnRect(index, of: model.columns.count,
+                                                               in: statesPlotRect(frames[1])))
+        }
+        metricAccessibility.update([
+            .init(id: "frequency", label: "Processor frequency", rect: frames[0],
+                  values: [.init(id: "state", label: "Status", value: MetricAccessibility.state(model.frequencyState))] + columns),
+            .init(id: "distribution", label: "Frequency state distribution", rect: frames[1],
+                  values: [.init(id: "span", label: "Recorded samples",
+                                 value: model.spanFooter.isEmpty ? MetricAccessibility.state(model.frequencyState) : model.spanFooter)] + distribution),
+            .init(id: "power", label: "Chip power", rect: frames[2],
+                  values: MetricAccessibility.cardValues(model.power,
+                    chart: "Recent power samples by measured channel. Gaps mean missing readings, not zero power.")
+                    + [.init(id: "source", label: "Measurement source", value: model.powerTooltip)])
+        ], force: force)
+    }
+
     /// §14.1's column geometry, computed **once** and applied by cluster identity, not by
     /// list index -- which is what makes a cluster occupy the same x-range in cards 1 and 2.
     func columnRect(_ index: Int, of count: Int, in plot: CGRect) -> CGRect {
@@ -419,7 +460,7 @@ final class PowerFreqPaneView: NSView {
     }
 
     private func layoutCards() {
-        guard bounds.width > 1 else { return }
+        guard canLayoutCards else { return }
         let frames = cardFrames()
         let scale = window?.backingScaleFactor ?? 2
 
@@ -523,7 +564,7 @@ final class PowerFreqPaneView: NSView {
     /// when the scroll crossed a backing pixel (`tick()`), and on layout. §6.7's second
     /// number is counted here, where new pixels are actually produced.
     private func applyChartLayers() {
-        guard let model else { return }
+        guard let model, canLayoutCards else { return }
         counter.countDraw()
 
         CATransaction.begin()
@@ -724,6 +765,8 @@ extension PowerFreqPaneView {
         let p0Column = view.columnRect(0, of: 3, in: residencyPlot)
         let eColumn = view.columnRect(2, of: 3, in: residencyPlot)
         var results: [PaneAssertion] = []
+        view.updateAccessibility(force: true)
+        results += view.metricAccessibility.selfCheck(expectedCards: 3)
 
         // 1 — card 1's P0 column has bands or a line in its accent.
         let p0Hits = scan.hits(in: p0Column, ofHex: theme.accentClock, tolerance: 60)
@@ -812,13 +855,18 @@ extension PowerFreqPaneView {
             _ = columnContext
             return results
         }
-        let disabledHits = cards.map { allScan.hits(in: $0, ofHex: theme.textDisabled, tolerance: 24) }
+        let availabilityHits = cards.map { card -> Int in
+            let inner = card.insetBy(dx: CardMetrics.cardPadding, dy: CardMetrics.cardPadding)
+            return allScan.hits(in: CGRect(x: inner.minX, y: inner.midY - 7,
+                                          width: inner.width, height: 14),
+                                ofHex: theme.textSecondary, tolerance: 24)
+        }
         let accentHits = [theme.accentClock, theme.accentGPU, theme.accentCPU, theme.accentMemory]
             .map { allScan.hits(in: view.bounds, ofHex: $0, tolerance: 60) }
         results.append(PaneAssertion(
             name: "power-unavailable-all-cards",
-            pass: disabledHits.allSatisfy { $0 > 0 } && accentHits.allSatisfy { $0 == 0 },
-            detail: "disabled_hits=" + disabledHits.map(String.init).joined(separator: ",")
+            pass: availabilityHits.allSatisfy { $0 > 0 } && accentHits.allSatisfy { $0 == 0 },
+            detail: "readable_availability_hits=" + availabilityHits.map(String.init).joined(separator: ",")
                 + " accent_hits=" + accentHits.map(String.init).joined(separator: ",")
         ))
 

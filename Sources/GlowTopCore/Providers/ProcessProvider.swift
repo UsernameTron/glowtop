@@ -16,6 +16,16 @@ import IOKit
 public struct ProcessProvider: MetricProvider {
     public let id = ProviderID.process
     public let nominalInterval = SampleRate.hz1
+    public var samplingDivisor: Int = 1 {
+        didSet {
+            if samplingDivisor != oldValue {
+                previous = [:]
+                previousAt = nil
+                previousGPUTimes = [:]
+                previousEnergy = [:]
+            }
+        }
+    }
 
     /// Cumulative CPU nanoseconds per PID, the baseline the next sample differences against.
     private var previous: [Int32: UInt64] = [:]
@@ -45,11 +55,25 @@ public struct ProcessProvider: MetricProvider {
     /// When true, `sample()` pays the extra `proc_pid_rusage` call §8.2's Energy column reads.
     public var detail: Bool = false
 
+    /// §5.5.6: `ri_phys_footprint` per PID, from the same `proc_pid_rusage` call. Refreshed
+    /// on the first sample, then every `footprintRefreshSamples` samples, and on every
+    /// sample while `detail` is set, when the call is being paid for anyway. Between
+    /// refreshes a row carries the last figure read for its PID.
+    private var footprints: [Int32: UInt64] = [:]
+    private var samplesSinceFootprint = 0
+    /// A process's footprint moves slowly next to its CPU time. Every fifth sample keeps
+    /// the extra per-PID call to a fifth of the enumeration's own cadence (§5.5.4).
+    static let footprintRefreshSamples = 5
+
     public init() {}
 
     public mutating func sample() -> Snapshot<ProcessSample> {
         let started = ContinuousClock().now
         guard let enumeration = Self.enumerate(identities: &identities, userNames: &userNames) else {
+            previous = [:]
+            previousAt = nil
+            previousGPUTimes = [:]
+            previousEnergy = [:]
             return .unavailable(reason: "kernel call failed: proc_listallpids")
         }
         let raw = enumeration.entries
@@ -63,23 +87,31 @@ public struct ProcessProvider: MetricProvider {
         // sub-step's own 20 ms trigger, so it rides this loop rather than needing its own.
         let currentGPUTimes = Self.readGPUTimes()
 
-        // 2.1: the fourth per-PID call, paid only while the Processes pane is visible. Off by
-        // default so a probe run with no `--detail` flag pays nothing extra.
+        // 2.1: the fourth per-PID call. Every sample while the Processes pane is visible,
+        // for §8.2's Energy column; otherwise every fifth sample, for §5.5.6's footprint
+        // alone. One call answers both.
         var currentEnergy: [Int32: UInt64] = [:]
-        if detail {
-            currentEnergy.reserveCapacity(raw.count)
+        samplesSinceFootprint += 1
+        if detail || footprints.isEmpty || samplesSinceFootprint >= Self.footprintRefreshSamples {
+            samplesSinceFootprint = 0
+            var fresh: [Int32: UInt64] = [:]
+            fresh.reserveCapacity(raw.count)
+            if detail { currentEnergy.reserveCapacity(raw.count) }
             for entry in raw {
-                if let nanojoules = Self.readEnergyNanojoules(pid: entry.pid) {
-                    currentEnergy[entry.pid] = nanojoules
-                }
+                guard let usage = Self.readResourceUsage(pid: entry.pid) else { continue }
+                fresh[entry.pid] = usage.footprintBytes
+                if detail { currentEnergy[entry.pid] = usage.energyNanojoules }
             }
+            // Replaced whole, so a PID that has exited does not keep a figure a reused PID
+            // would inherit.
+            footprints = fresh
         }
 
         // Elapsed wall time is the denominator for every row, so it is classified once
         // rather than per process.
         var elapsedSeconds: Double?
         if let previousAt {
-            switch SampleInterval.classify(from: previousAt, to: now) {
+            switch SampleInterval.classify(from: previousAt, to: now, effectiveInterval: nominalInterval * max(1, samplingDivisor)) {
             case .usable(let seconds): elapsedSeconds = seconds
             case .toosoon, .stale: elapsedSeconds = nil
             }
@@ -91,7 +123,7 @@ public struct ProcessProvider: MetricProvider {
         }
 
         var energyDeltas: [Int32: UInt64] = [:]
-        if detail {
+        if detail, elapsedSeconds != nil {
             for (pid, energyNow) in currentEnergy {
                 if let before = previousEnergy[pid], energyNow >= before {
                     energyDeltas[pid] = energyNow - before
@@ -134,7 +166,8 @@ public struct ProcessProvider: MetricProvider {
                 path: entry.path,
                 energyImpact: energyImpacts[entry.pid],
                 parentPID: entry.parentPID,
-                startedAt: entry.startedAt
+                startedAt: entry.startedAt,
+                footprintBytes: footprints[entry.pid]
             ))
         }
 
@@ -408,6 +441,12 @@ public struct ProcessProvider: MetricProvider {
     /// allocated as one, which is the established idiom for this API -- the kernel writes
     /// `rusage_info_v6`'s concrete bytes at the address given.
     static func readEnergyNanojoules(pid: Int32) -> UInt64? {
+        readResourceUsage(pid: pid)?.energyNanojoules
+    }
+
+    /// The same call, both fields this app reads from it: §8.2's cumulative energy and
+    /// §5.5.6's physical footprint. `nil` for a PID that has exited or refuses inspection.
+    static func readResourceUsage(pid: Int32) -> (energyNanojoules: UInt64, footprintBytes: UInt64)? {
         var info = rusage_info_v6()
         let result = withUnsafeMutablePointer(to: &info) { pointer -> Int32 in
             pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { rebound in
@@ -415,7 +454,7 @@ public struct ProcessProvider: MetricProvider {
             }
         }
         guard result == 0 else { return nil }
-        return info.ri_energy_nj
+        return (info.ri_energy_nj, info.ri_phys_footprint)
     }
 
     /// §8.2's Energy column, defined once as a pure function: a *relative* impact 0–100

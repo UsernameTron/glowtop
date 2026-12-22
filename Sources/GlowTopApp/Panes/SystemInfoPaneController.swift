@@ -103,7 +103,8 @@ final class SystemInfoPaneController: NSViewController, PaneController {
             // then read `—` and every other row renders, rather than the pane showing nothing
             // at all because one of its inputs is not ready yet.
             let live = self.reader.liveRows(memory: memoryFrame.current, health: health,
-                                            frameRate: self.state.summaryFrameRate)
+                                            frameRate: self.state.summaryFrameRate,
+                                            memoryState: memoryFrame.state)
             self.liveRows = live
             self.render()
         }

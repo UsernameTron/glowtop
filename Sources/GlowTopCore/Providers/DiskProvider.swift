@@ -8,6 +8,16 @@ import IOKit
 public struct DiskProvider: MetricProvider {
     public let id = ProviderID.disk
     public let nominalInterval = SampleRate.hz4
+    public var samplingDivisor: Int = 1 {
+        didSet {
+            if samplingDivisor != oldValue {
+                previous = nil
+                previousAt = nil
+                lastValue = nil
+                lastValueAt = nil
+            }
+        }
+    }
 
     /// `kIOBlockStorageDriverStatistics*` spell these strings. They are `#define`s in
     /// `IOBlockStorageDriver.h` and are not projected into Swift, so they are written out
@@ -35,21 +45,28 @@ public struct DiskProvider: MetricProvider {
     private var previous: Counters?
     private var previousAt: ContinuousClock.Instant?
     private var lastValue: DiskSample?
+    private var lastValueAt: ContinuousClock.Instant?
 
     public init() {}
 
     public mutating func sample() -> Snapshot<DiskSample> {
         guard let counters = Self.readCounters() else {
+            previousAt = nil
+            previous = nil
             return .unavailable(reason: "no matching IOService")
         }
         let now = ContinuousClock().now
+        if let previousAt, previousAt.duration(to: now) < SampleInterval.minimum {
+            if let lastValue, let lastValueAt { return .value(lastValue, timestamp: lastValueAt) }
+            return .warming
+        }
         defer { previous = counters; previousAt = now }
 
         guard let previousAt, let previous else { return .warming }
 
-        switch SampleInterval.classify(from: previousAt, to: now) {
+        switch SampleInterval.classify(from: previousAt, to: now, effectiveInterval: nominalInterval * max(1, samplingDivisor)) {
         case .toosoon:
-            if let lastValue { return .value(lastValue, timestamp: now) }
+            if let lastValue, let lastValueAt { return .value(lastValue, timestamp: lastValueAt) }
             return .warming
         case .stale:
             return .warming
@@ -58,6 +75,7 @@ public struct DiskProvider: MetricProvider {
                 return .warming
             }
             lastValue = sample
+            lastValueAt = now
             return .value(sample, timestamp: now)
         }
     }
@@ -107,13 +125,16 @@ public struct DiskProvider: MetricProvider {
         defer { IOObjectRelease(iterator) }
 
         var counters = Counters()
+        var drivers = 0
+        var withMedia = 0
         while case let service = IOIteratorNext(iterator), service != 0 {
             defer { IOObjectRelease(service) }
             guard let raw = IORegistryEntryCreateCFProperty(
                 service, "Statistics" as CFString, kCFAllocatorDefault, 0
             )?.takeRetainedValue() as? [String: Any] else { continue }
 
-            counters.deviceCount += 1
+            drivers += 1
+            if StorageDeviceReader.childBSDName(service) != nil { withMedia += 1 }
             // §5.3.3: a missing key zeroes that field and the rest of the payload still
             // ships. A missing `Total Time` costs the busy percentage, not the throughput.
             counters.bytesRead += number(raw, Key.bytesRead)
@@ -125,8 +146,17 @@ public struct DiskProvider: MetricProvider {
         }
 
         // No block storage driver at all is a real unavailability, not a zero reading.
-        guard counters.deviceCount > 0 else { return nil }
+        guard drivers > 0 else { return nil }
+        counters.deviceCount = deviceCount(drivers: drivers, withMedia: withMedia)
         return counters
+    }
+
+    /// §5.3.2's device count: the drivers that have media in them. A card reader with no
+    /// card is a driver and not a device, and counting it made the second reference machine
+    /// report three devices with two attached (recon of 2026-12-22). If no driver's media
+    /// can be read at all, the count falls back to the drivers, as it was before the rule.
+    static func deviceCount(drivers: Int, withMedia: Int) -> Int {
+        withMedia > 0 ? withMedia : drivers
     }
 
     private static func number(_ dictionary: [String: Any], _ key: String) -> UInt64 {

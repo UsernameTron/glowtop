@@ -8,12 +8,23 @@ import Foundation
 public struct CPUProvider: MetricProvider {
     public let id = ProviderID.cpu
     public let nominalInterval = SampleRate.hz10
+    public var samplingDivisor: Int = 1 {
+        didSet {
+            if samplingDivisor != oldValue {
+                previousTicks = []
+                previousAt = nil
+                lastValue = nil
+                lastValueAt = nil
+            }
+        }
+    }
 
     /// Per-core tick counters from the previous sample: [core][state]. Utilization is a
     /// delta, so the first sample only establishes this baseline. SPEC.md §5.0.3.
     private var previousTicks: [[UInt32]] = []
     private var previousAt: ContinuousClock.Instant?
     private var lastValue: CPUSample?
+    private var lastValueAt: ContinuousClock.Instant?
 
     private let topology: Topology
 
@@ -34,10 +45,16 @@ public struct CPUProvider: MetricProvider {
 
     public mutating func sample() -> Snapshot<CPUSample> {
         guard let ticks = Self.readTicks() else {
+            previousAt = nil
+            previousTicks = []
             return .unavailable(reason: "kernel call failed: host_processor_info")
         }
 
         let now = ContinuousClock().now
+        if let previousAt, previousAt.duration(to: now) < SampleInterval.minimum {
+            if let lastValue, let lastValueAt { return .value(lastValue, timestamp: lastValueAt) }
+            return .warming
+        }
         defer {
             previousTicks = ticks
             previousAt = now
@@ -45,11 +62,11 @@ public struct CPUProvider: MetricProvider {
 
         guard let previousAt else { return .warming }
 
-        switch SampleInterval.classify(from: previousAt, to: now) {
+        switch SampleInterval.classify(from: previousAt, to: now, effectiveInterval: nominalInterval * max(1, samplingDivisor)) {
         case .toosoon:
             // Below 50 ms the tick delta approaches zero and the quotient is noise. This
             // is the specific bug that makes a CPU meter read 0 % or 900 % at random.
-            if let lastValue { return .value(lastValue, timestamp: now) }
+            if let lastValue, let lastValueAt { return .value(lastValue, timestamp: lastValueAt) }
             return .warming
         case .stale:
             // A utilization computed across a sleep is not a measurement. SPEC.md §5.0.3.
@@ -60,8 +77,8 @@ public struct CPUProvider: MetricProvider {
 
         guard let delta = Self.utilization(previous: previousTicks, current: ticks) else {
             // Counter wrap, a core-count change, or a zero-length interval. SPEC.md §5.0.4.
-            if let lastValue, previousTicks.count == ticks.count {
-                return .value(lastValue, timestamp: now)
+            if let lastValue, let lastValueAt, previousTicks.count == ticks.count {
+                return .value(lastValue, timestamp: lastValueAt)
             }
             return .warming
         }
@@ -78,6 +95,7 @@ public struct CPUProvider: MetricProvider {
             efficiencyCores: topology.efficiency
         )
         lastValue = sample
+        lastValueAt = now
         return .value(sample, timestamp: now)
     }
 

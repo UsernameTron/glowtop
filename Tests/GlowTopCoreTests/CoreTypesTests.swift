@@ -1,128 +1,128 @@
-import XCTest
+import Foundation
+import Testing
 @testable import GlowTopCore
 
-/// SPEC.md §13.5 items 5, 6, 9.
-final class RingBufferTests: XCTestCase {
-    func testNeverExceedsCapacityAndKeepsNewest() {
-        var buffer = RingBuffer<Int>(capacity: 10)
-        for value in 1...20 { buffer.append(value) }
+extension GlowTopTests {
+    /// SPEC.md §13.5 items 5, 6, 9.
+    final class RingBufferTests {
+        @Test
+        func testNeverExceedsCapacityAndKeepsNewest() throws {
+            var buffer = RingBuffer<Int>(capacity: 10)
+            for value in 1...20 { buffer.append(value) }
 
-        XCTAssertEqual(buffer.count, 10)
-        XCTAssertEqual(buffer.capacity, 10)
-        XCTAssertEqual(buffer.elements, Array(11...20))
-        XCTAssertEqual(buffer.newest, 20)
-    }
-
-    func testPartiallyFilledPreservesOrder() {
-        var buffer = RingBuffer<Int>(capacity: 5)
-        buffer.append(1)
-        buffer.append(2)
-
-        XCTAssertEqual(buffer.count, 2)
-        XCTAssertEqual(buffer.elements, [1, 2])
-        XCTAssertEqual(buffer.newest, 2)
-    }
-
-    func testEmptyBufferHasNoElements() {
-        let buffer = RingBuffer<Double>(capacity: 600)
-
-        XCTAssertEqual(buffer.count, 0)
-        XCTAssertTrue(buffer.elements.isEmpty)
-        XCTAssertNil(buffer.newest)
-    }
-}
-
-final class InterpolationTests: XCTestCase {
-    func testEndpointsAndMidpoint() {
-        XCTAssertEqual(Interpolation.value(from: 0.2, to: 0.8, fraction: 0), 0.2, accuracy: 0.0001)
-        XCTAssertEqual(Interpolation.value(from: 0.2, to: 0.8, fraction: 1), 0.8, accuracy: 0.0001)
-        XCTAssertEqual(Interpolation.value(from: 0.2, to: 0.8, fraction: 0.5), 0.5, accuracy: 0.0001)
-    }
-
-    /// SPEC.md §6.6: a late sample holds at the current value. Extrapolation invents data.
-    func testFractionClampsRatherThanExtrapolating() {
-        XCTAssertEqual(Interpolation.value(from: 0.2, to: 0.8, fraction: 2), 0.8, accuracy: 0.0001)
-        XCTAssertEqual(Interpolation.value(from: 0.2, to: 0.8, fraction: -1), 0.2, accuracy: 0.0001)
-    }
-
-    func testFractionFromClock() {
-        let start = ContinuousClock().now
-        let halfway = start.advanced(by: .milliseconds(50))
-        let late = start.advanced(by: .milliseconds(250))
-
-        XCTAssertEqual(
-            Interpolation.fraction(now: halfway, sampledAt: start, interval: .milliseconds(100)),
-            0.5, accuracy: 0.01
-        )
-        XCTAssertEqual(
-            Interpolation.fraction(now: late, sampledAt: start, interval: .milliseconds(100)),
-            1.0, accuracy: 0.0001
-        )
-    }
-}
-
-final class SampleIntervalTests: XCTestCase {
-    func testClassifiesTooSoonUsableAndStale() {
-        let start = ContinuousClock().now
-
-        XCTAssertEqual(
-            SampleInterval.classify(from: start, to: start.advanced(by: .milliseconds(10))),
-            .toosoon
-        )
-        XCTAssertEqual(
-            SampleInterval.classify(from: start, to: start.advanced(by: .seconds(6))),
-            .stale
-        )
-        guard case .usable(let seconds) = SampleInterval.classify(
-            from: start, to: start.advanced(by: .milliseconds(100))
-        ) else {
-            return XCTFail("100 ms should be a usable interval")
+            #expect(buffer.count == 10)
+            #expect(buffer.capacity == 10)
+            #expect(buffer.elements == Array(11...20))
+            #expect(buffer.newest == 20)
         }
-        XCTAssertEqual(seconds, 0.1, accuracy: 0.001)
-    }
-}
 
-/// SPEC.md §5.2.3: memory is defined from named vm_statistics64 fields, and the parts
-/// must account for the whole.
-final class MemoryProviderTests: XCTestCase {
-    func testTotalMatchesSysctl() throws {
-        let expected = try XCTUnwrap(Sysctl.uint64("hw.memsize"))
-        var provider = MemoryProvider()
+        @Test
+        func testPartiallyFilledPreservesOrder() throws {
+            var buffer = RingBuffer<Int>(capacity: 5)
+            buffer.append(1)
+            buffer.append(2)
 
-        let sample = try XCTUnwrap(provider.sample().payload)
+            #expect(buffer.count == 2)
+            #expect(buffer.elements == [1, 2])
+            #expect(buffer.newest == 2)
+        }
 
-        XCTAssertEqual(sample.total, expected)
-    }
+        @Test
+        func testEmptyBufferHasNoElements() throws {
+            let buffer = RingBuffer<Double>(capacity: 600)
 
-    func testCompositionDoesNotExceedTotal() throws {
-        var provider = MemoryProvider()
-
-        let sample = try XCTUnwrap(provider.sample().payload)
-
-        XCTAssertLessThanOrEqual(
-            sample.resident + sample.reclaimable + sample.free,
-            sample.total + sample.pageSize * 8
-        )
-        XCTAssertGreaterThan(sample.resident, 0)
-        XCTAssertGreaterThan(sample.pageSize, 0)
+            #expect(buffer.count == 0)
+            #expect(buffer.elements.isEmpty)
+            #expect(buffer.newest == nil)
+        }
     }
 
-    func testPressureIsAFraction() throws {
-        var provider = MemoryProvider()
+    final class InterpolationTests {
+        @Test
+        func testEndpointsAndMidpoint() throws {
+            #expect(abs((Interpolation.value(from: 0.2, to: 0.8, fraction: 0)) - (0.2)) <= (0.0001))
+            #expect(abs((Interpolation.value(from: 0.2, to: 0.8, fraction: 1)) - (0.8)) <= (0.0001))
+            #expect(abs((Interpolation.value(from: 0.2, to: 0.8, fraction: 0.5)) - (0.5)) <= (0.0001))
+        }
 
-        let sample = try XCTUnwrap(provider.sample().payload)
+        /// SPEC.md §6.6: a late sample holds at the current value. Extrapolation invents data.
+        @Test
+        func testFractionClampsRatherThanExtrapolating() throws {
+            #expect(abs((Interpolation.value(from: 0.2, to: 0.8, fraction: 2)) - (0.8)) <= (0.0001))
+            #expect(abs((Interpolation.value(from: 0.2, to: 0.8, fraction: -1)) - (0.2)) <= (0.0001))
+        }
 
-        XCTAssertGreaterThanOrEqual(sample.pressure, 0)
-        XCTAssertLessThanOrEqual(sample.pressure, 1)
+        @Test
+        func testFractionFromClock() throws {
+            let start = ContinuousClock().now
+            let halfway = start.advanced(by: .milliseconds(50))
+            let late = start.advanced(by: .milliseconds(250))
+
+            #expect(abs((Interpolation.fraction(now: halfway, sampledAt: start, interval: .milliseconds(100))) - (0.5)) <= (0.01))
+            #expect(abs((Interpolation.fraction(now: late, sampledAt: start, interval: .milliseconds(100))) - (1.0)) <= (0.0001))
+        }
     }
 
-    /// SPEC.md §5.2.1: page size is read, never hardcoded.
-    func testPageSizeMatchesSysctl() throws {
-        let expected = try XCTUnwrap(Sysctl.integer("hw.pagesize"))
-        var provider = MemoryProvider()
+    final class SampleIntervalTests {
+        @Test
+        func testClassifiesTooSoonUsableAndStale() throws {
+            let start = ContinuousClock().now
 
-        let sample = try XCTUnwrap(provider.sample().payload)
+            #expect(SampleInterval.classify(from: start, to: start.advanced(by: .milliseconds(10))) == .toosoon)
+            #expect(SampleInterval.classify(from: start, to: start.advanced(by: .seconds(6))) == .stale)
+            guard case .usable(let seconds) = SampleInterval.classify(
+                from: start, to: start.advanced(by: .milliseconds(100))
+            ) else {
+                Issue.record(Comment(rawValue: "100 ms should be a usable interval")); return
+            }
+            #expect(abs((seconds) - (0.1)) <= (0.001))
+        }
+    }
 
-        XCTAssertEqual(Int(sample.pageSize), expected)
+    /// SPEC.md §5.2.3: memory is defined from named vm_statistics64 fields, and the parts
+    /// must account for the whole.
+    final class MemoryProviderTests {
+        @Test
+        func testTotalMatchesSysctl() throws {
+            let expected = try #require(Sysctl.uint64("hw.memsize"))
+            var provider = MemoryProvider()
+
+            let sample = try #require(provider.sample().payload)
+
+            #expect(sample.total == expected)
+        }
+
+        @Test
+        func testCompositionDoesNotExceedTotal() throws {
+            var provider = MemoryProvider()
+
+            let sample = try #require(provider.sample().payload)
+
+            #expect(sample.resident + sample.reclaimable + sample.free <= sample.total + sample.pageSize * 8)
+            #expect(sample.resident > 0)
+            #expect(sample.pageSize > 0)
+        }
+
+        @Test
+        func testLivePressurePreservesTheKernelValueOrUnavailableReason() throws {
+            var provider = MemoryProvider()
+            let sample = try #require(provider.sample().payload)
+            if let raw = sample.pressureLevel {
+                #expect(raw == Sysctl.integer("kern.memorystatus_vm_pressure_level"))
+            } else {
+                #expect(sample.pressureUnavailableReason != nil)
+            }
+        }
+
+        /// SPEC.md §5.2.1: page size is read, never hardcoded.
+        @Test
+        func testPageSizeMatchesSysctl() throws {
+            let expected = try #require(Sysctl.integer("hw.pagesize"))
+            var provider = MemoryProvider()
+
+            let sample = try #require(provider.sample().payload)
+
+            #expect(Int(sample.pageSize) == expected)
+        }
     }
 }

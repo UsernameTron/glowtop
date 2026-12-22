@@ -27,6 +27,9 @@ final class ChartLayer: CALayer {
     nonisolated let capacity: Int
 
     private let gridlineLayer = CAShapeLayer()
+    private let endpoint = CAShapeLayer()
+    private var glowEnabled = false
+    private var plotPadding: CGFloat = 0
     private var slots: [Slot] = []
     private var slotKeys: [SlotKey] = []
     private var gridKey: GridKey?
@@ -75,6 +78,7 @@ final class ChartLayer: CALayer {
         let rightGridlines: [Double]
         let rightAxis: ChartAxis?
         let size: CGSize
+        let padding: CGFloat
     }
 
     private static let noActions: [String: CAAction] = [
@@ -91,6 +95,9 @@ final class ChartLayer: CALayer {
         gridlineLayer.lineWidth = 1
         gridlineLayer.actions = Self.noActions
         addSublayer(gridlineLayer)
+        endpoint.actions = Self.noActions
+        endpoint.isHidden = true
+        addSublayer(endpoint)
     }
 
     /// Core Animation's presentation-tree copy. Never called while nothing in the tree
@@ -110,10 +117,14 @@ final class ChartLayer: CALayer {
     /// entirely, and gridlines on an omitted plot are a plot.
     func apply(series: [SeriesDescriptor], gridlines: [Double], axis: ChartAxis,
                rightGridlines: [Double] = [], rightAxis: ChartAxis? = nil,
-               scrollOffset: Double) {
+               scrollOffset: Double, timeWindow: ChartTimeWindow? = nil,
+               glow: Bool = false, plotPadding: CGFloat = 0, liveEndpoint: Bool = false) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
+        self.glowEnabled = glow
+        self.plotPadding = plotPadding
+        endpoint.isHidden = true
 
         let size = bounds.size
         if size != laidOutSize || contentsScale != laidOutScale {
@@ -131,7 +142,7 @@ final class ChartLayer: CALayer {
         }
 
         let key = GridKey(gridlines: gridlines, axis: axis, rightGridlines: rightGridlines,
-                          rightAxis: rightAxis, size: size)
+                          rightAxis: rightAxis, size: size, padding: plotPadding)
         if key != gridKey {
             gridKey = key
             gridlineLayer.path = Self.gridlinePath(key)
@@ -142,10 +153,16 @@ final class ChartLayer: CALayer {
             rebuildSlots(keys)
         }
 
-        let rect = PlotRect(x: 0, y: 0, width: size.width, height: size.height)
+        let rect = PlotRect(x: Double(plotPadding), y: Double(plotPadding),
+                            width: max(0, size.width - 2 * plotPadding), height: max(0, size.height - 2 * plotPadding))
         var previous: [(x: Double, y: Double)] = []
         for (descriptor, slot) in zip(series, slots) {
-            let points = ChartSeries.points(descriptor, in: rect, scrollOffset: scrollOffset)
+            let points = timeWindow.map { ChartSeries.timestampedPoints(descriptor, in: rect, window: $0) }
+                ?? ChartSeries.points(descriptor, in: rect, scrollOffset: scrollOffset)
+                .enumerated().map { index, point in
+                    descriptor.values[index].isFinite ? point : (x: point.x, y: Double.nan)
+                }
+            configureGlow(slot.stroke, enabled: glow)
             guard points.count > 1 else {
                 slot.clear()
                 previous = points
@@ -153,13 +170,19 @@ final class ChartLayer: CALayer {
             }
             switch descriptor.fill {
             case .gradient:
-                slot.area?.path = Self.areaPath(points)
+                slot.area?.path = Self.areaPath(points, baseline: rect.y)
             case .solid:
                 slot.band?.path = Self.bandPath(upper: points, lower: previous)
             case nil:
                 break
             }
             slot.stroke.path = descriptor.lineWidth > 0 ? Self.linePath(points) : nil
+            if liveEndpoint, let last = points.last, last.x.isFinite, last.y.isFinite {
+                endpoint.path = CGPath(ellipseIn: CGRect(x: last.x - 2, y: last.y - 2, width: 4, height: 4), transform: nil)
+                endpoint.fillColor = slot.stroke.strokeColor
+                configureGlow(endpoint, enabled: glow)
+                endpoint.isHidden = false
+            }
             previous = points
         }
     }
@@ -231,6 +254,8 @@ final class ChartLayer: CALayer {
             if let gradient = slot.gradient { addSublayer(gradient) }
             addSublayer(slot.stroke)
         }
+        endpoint.removeFromSuperlayer()
+        addSublayer(endpoint)
         frameSublayers()
         for slot in slots { colour(slot) }
     }
@@ -251,6 +276,7 @@ final class ChartLayer: CALayer {
         guard let theme, let colors else { return }
         let hex = Theme.hex(for: slot.key.colorToken, theme: theme)
         slot.stroke.strokeColor = colors.color(hex: hex, alpha: slot.key.opacity)
+        configureGlow(slot.stroke, enabled: glowEnabled)
         switch slot.key.fill {
         case .solid(let opacity):
             slot.band?.fillColor = colors.color(hex: hex, alpha: opacity)
@@ -263,6 +289,14 @@ final class ChartLayer: CALayer {
         }
     }
 
+    private func configureGlow(_ layer: CAShapeLayer, enabled: Bool) {
+        guard enabled || layer.shadowOpacity != 0 else { return }
+        layer.shadowOffset = .zero
+        layer.shadowColor = layer.strokeColor ?? layer.fillColor
+        layer.shadowRadius = enabled ? min(6, theme?.glowRadius ?? 0) : 0
+        layer.shadowOpacity = enabled ? Float(theme?.glowOpacity ?? 0) : 0
+    }
+
     // MARK: - Paths, in container space
 
     private static func gridlinePath(_ key: GridKey) -> CGPath? {
@@ -271,9 +305,9 @@ final class ChartLayer: CALayer {
         let path = CGMutablePath()
         func add(_ values: [Double], _ axis: ChartAxis) {
             for value in values {
-                let y = key.size.height * axis.normalise(value)
-                path.move(to: CGPoint(x: 0, y: y))
-                path.addLine(to: CGPoint(x: key.size.width, y: y))
+                let y = key.padding + (key.size.height - key.padding * 2) * axis.normalise(value)
+                path.move(to: CGPoint(x: key.padding, y: y))
+                path.addLine(to: CGPoint(x: key.size.width - key.padding, y: y))
             }
         }
         add(key.gridlines, key.axis)
@@ -283,22 +317,26 @@ final class ChartLayer: CALayer {
 
     private static func linePath(_ points: [(x: Double, y: Double)]) -> CGPath {
         let path = CGMutablePath()
-        path.move(to: CGPoint(x: points[0].x, y: points[0].y))
-        for point in points.dropFirst() {
-            path.addLine(to: CGPoint(x: point.x, y: point.y))
+        var drawing = false
+        for point in points {
+            guard point.x.isFinite, point.y.isFinite else { drawing = false; continue }
+            if drawing { path.addLine(to: CGPoint(x: point.x, y: point.y)) }
+            else { path.move(to: CGPoint(x: point.x, y: point.y)); drawing = true }
         }
         return path
     }
 
     /// §4.4's gradient clip: the area between the line and the baseline.
-    private static func areaPath(_ points: [(x: Double, y: Double)]) -> CGPath {
+    private static func areaPath(_ points: [(x: Double, y: Double)], baseline: Double = 0) -> CGPath {
         let path = CGMutablePath()
-        path.move(to: CGPoint(x: points[0].x, y: 0))
-        for point in points {
-            path.addLine(to: CGPoint(x: point.x, y: point.y))
+        for run in finiteRuns(points) {
+            path.move(to: CGPoint(x: points[run.lowerBound].x, y: baseline))
+            for index in run {
+                path.addLine(to: CGPoint(x: points[index].x, y: points[index].y))
+            }
+            path.addLine(to: CGPoint(x: points[run.upperBound - 1].x, y: baseline))
+            path.closeSubpath()
         }
-        path.addLine(to: CGPoint(x: points[points.count - 1].x, y: 0))
-        path.closeSubpath()
         return path
     }
 
@@ -307,20 +345,98 @@ final class ChartLayer: CALayer {
     private static func bandPath(upper: [(x: Double, y: Double)],
                                  lower: [(x: Double, y: Double)]) -> CGPath {
         let path = CGMutablePath()
-        path.move(to: CGPoint(x: upper[0].x, y: upper[0].y))
-        for point in upper.dropFirst() {
-            path.addLine(to: CGPoint(x: point.x, y: point.y))
+        let paired = lower.count == upper.count
+        let valid = upper.enumerated().map { index, point in
+            paired && !lower[index].y.isFinite ? (x: point.x, y: Double.nan) : point
         }
-        if lower.count == upper.count, !lower.isEmpty {
-            for point in lower.reversed() {
-                path.addLine(to: CGPoint(x: point.x, y: point.y))
+        for run in finiteRuns(valid) {
+            path.move(to: CGPoint(x: upper[run.lowerBound].x, y: upper[run.lowerBound].y))
+            for index in run.dropFirst() {
+                path.addLine(to: CGPoint(x: upper[index].x, y: upper[index].y))
             }
-        } else {
-            path.addLine(to: CGPoint(x: upper[upper.count - 1].x, y: 0))
-            path.addLine(to: CGPoint(x: upper[0].x, y: 0))
+            if paired {
+                for index in run.reversed() {
+                    path.addLine(to: CGPoint(x: lower[index].x, y: lower[index].y))
+                }
+            } else {
+                path.addLine(to: CGPoint(x: upper[run.upperBound - 1].x, y: 0))
+                path.addLine(to: CGPoint(x: upper[run.lowerBound].x, y: 0))
+            }
+            path.closeSubpath()
         }
-        path.closeSubpath()
         return path
+    }
+
+    private static func finiteRuns(_ points: [(x: Double, y: Double)]) -> [Range<Int>] {
+        var result: [Range<Int>] = []
+        var start: Int?
+        for (index, point) in points.enumerated() {
+            if point.x.isFinite && point.y.isFinite {
+                if start == nil { start = index }
+            } else if let first = start {
+                if index - first > 1 { result.append(first..<index) }
+                start = nil
+            }
+        }
+        if let first = start, points.count - first > 1 { result.append(first..<points.count) }
+        return result
+    }
+
+    /// A missing observation must split both strokes and filled regions. Inspect the
+    /// rendered paths, including a lower stacked series with a missing sample.
+    static func gapSelfCheck() -> [PaneAssertion] {
+        let points: [(x: Double, y: Double)] = [
+            (0, 20), (10, 22), (20, .nan), (30, 26), (40, 24)
+        ]
+        func inspect(_ path: CGPath) -> (moves: Int, closes: Int, finite: Bool) {
+            var moves = 0, closes = 0, finite = true
+            path.applyWithBlock { element in
+                let count: Int
+                switch element.pointee.type {
+                case .moveToPoint: moves += 1; count = 1
+                case .addLineToPoint: count = 1
+                case .addQuadCurveToPoint: count = 2
+                case .addCurveToPoint: count = 3
+                case .closeSubpath: closes += 1; count = 0
+                @unknown default: count = 0
+                }
+                for index in 0..<count {
+                    let point = element.pointee.points[index]
+                    finite = finite && point.x.isFinite && point.y.isFinite
+                }
+            }
+            return (moves, closes, finite)
+        }
+        let line = inspect(linePath(points))
+        let area = inspect(areaPath(points))
+        let upper = points.map { (x: $0.x, y: 40.0) }
+        let band = inspect(bandPath(upper: upper, lower: points))
+        let chart = ChartLayer(capacity: 600)
+        chart.frame = CGRect(x: 0, y: 0, width: 500, height: 116)
+        chart.applyTheme(.neon, colors: ThemeColors(theme: .neon))
+        let descriptor = SeriesDescriptor(values: [20, 21, .nan, 22, 28, 29, 30, 31], axis: .percent,
+            colorToken: "accentMemory", lineWidth: 2, fill: .gradient(topOpacity: 0.2), capacity: 600)
+        chart.apply(series: [descriptor], gridlines: [0, 50, 100], axis: .percent, scrollOffset: 0,
+            timeWindow: ChartTimeWindow(sampleAges: [10, 9, 8, 7, 3, 2, 1, 0]), glow: true, plotPadding: 8,
+            liveEndpoint: true)
+        let timedLine = chart.slots.first?.stroke.path.map(inspect)
+        let timedArea = chart.slots.first?.area?.path.map(inspect)
+        let glowFits = chart.slots.first?.stroke.shadowRadius == 6 && !chart.endpoint.isHidden
+            && chart.endpoint.path.map { chart.bounds.contains($0.boundingBoxOfPath.insetBy(dx: -6, dy: -6)) } == true
+        chart.apply(series: [descriptor], gridlines: [0, 50, 100], axis: .percent, scrollOffset: 0,
+            timeWindow: ChartTimeWindow(sampleAges: [10, 9, 8, 7, 3, 2, 1, 0]), glow: true, plotPadding: 8,
+            liveEndpoint: false)
+        return [
+            PaneAssertion(name: "missing-chart-samples-remain-gaps",
+                          pass: line.moves == 2 && line.finite
+                            && area.moves == 2 && area.closes == 2 && area.finite
+                            && band.moves == 2 && band.closes == 2 && band.finite,
+                            detail: "stroke, area and stacked bands split at missing samples"),
+            PaneAssertion(name: "timestamped-chart-gaps-and-bounded-glow",
+                          pass: timedLine?.moves == 2 && timedArea?.closes == 2
+                            && glowFits && chart.endpoint.isHidden,
+                          detail: "moves=\(timedLine?.moves ?? -1) fills=\(timedArea?.closes ?? -1) glow=\(glowFits) staleHidden=\(chart.endpoint.isHidden)")
+        ]
     }
 }
 

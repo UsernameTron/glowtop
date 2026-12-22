@@ -47,6 +47,8 @@ final class AppState {
 
     /// §4.7's leading string, whole. Written once a second by the coordinator.
     var statusLeading = "···"
+    var statusHeadline = "Gathering current readings"
+    var statusNextStep = ""
     /// A `Theme` token name — §4.7's health phrase carries a colour.
     var statusPhraseToken = "textSecondary"
     /// One line per unavailable provider (§5.0.5), shown on hover.
@@ -54,6 +56,26 @@ final class AppState {
 
     /// §4.7's trailing wall clock, `HH:mm:ss`.
     var clock = ""
+
+    /// SPEC.md §4.11: owned by the window, so changing panes cannot freeze guidance.
+    /// Cancellation follows the SwiftUI task's lifetime; samples never announce themselves.
+    func monitorStatus(store: MetricStore) async {
+        var previous: SummaryVerdicts?
+        while !Task.isCancelled {
+            let frames = await store.summaryFrames()
+            let technical = SummaryModel.project(frames, paused: paused)
+            let (simple, verdicts) = technical.simplified(frames: frames, previous: previous)
+            previous = verdicts
+            let status = displayMode == .simple ? simple.status : technical.status
+            statusLeading = status.leading
+            statusHeadline = simple.status.phrase
+            statusNextStep = simple.status.nextStep
+            statusPhraseToken = status.phraseToken
+            statusTooltip = status.tooltip
+            clock = SummaryPaneController.clockText()
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        }
+    }
 
     /// §9.2's Frame rate row: Summary's §6.7 counter with the instant it was computed. Written
     /// once a second by `SummaryPaneController`'s 1 Hz block while Summary is installed; once
@@ -67,6 +89,10 @@ final class AppState {
     /// is written. Consumed and cleared by `ProcessesPaneController.paneDidBecomeVisible()`.
     /// A user action, not a rate — this write is not on any loop.
     var pendingProcessPID: Int32?
+
+    /// §4.5 / §8.3: a one-shot sort requested by Memory's View processes button.
+    /// Consumed with the PID hand-off before the Processes visibility poll guard.
+    var pendingProcessSortKey: ProcessSortKey?
 
     /// Set by the pane view once it has a window, so ⌘R and Space reach the store without
     /// SwiftUI holding the store itself.

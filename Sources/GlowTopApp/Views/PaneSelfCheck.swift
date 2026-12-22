@@ -14,6 +14,38 @@ struct PaneAssertion {
     let detail: String
 }
 
+/// Reproduce AppKit's early keyboard-loop layouts before SwiftUI assigns the pane its
+/// final size. This exercises the real controls, model update and layer setters.
+@MainActor
+func initialPaneGeometrySelfCheck() -> [PaneAssertion] {
+    let frames = selfCheckFramesPrivateLive()
+    let summary = SummaryPaneView(frame: .zero)
+    let performance = PerformancePaneView(frame: .zero)
+    let power = PowerFreqPaneView(frame: .zero)
+    let views: [(String, NSView)] = [("summary", summary), ("performance", performance), ("power", power)]
+    summary.apply(SummaryModel.project(frames), sampledAt: nil, interval: SampleRate.hz10,
+                  processSampledAt: frames.capturedAt)
+    performance.apply(PerformanceModel.project(frames), sampledAt: nil, interval: SampleRate.hz10)
+    power.apply(PowerFreqModel.project(selfCheckFramesPower()), sampledAt: nil, interval: SampleRate.hz2)
+    func finiteLayers(_ layer: CALayer) -> Bool {
+        CardMetrics.finite(layer.frame) && (layer.sublayers ?? []).allSatisfy(finiteLayers)
+    }
+    return views.map { name, view in
+        var finite = true
+        for size in [CGSize.zero, CGSize(width: 8, height: 8), CGSize(width: 80, height: 40),
+                     CGSize(width: 1172, height: 778)] {
+            view.setFrameSize(size)
+            view.needsLayout = true
+            view.layoutSubtreeIfNeeded()
+            finite = finite && view.layer.map(finiteLayers) == true
+        }
+        let groups = view.accessibilityChildren() ?? []
+        return PaneAssertion(name: "\(name)-initial-zero-to-valid-layout",
+                             pass: finite && !groups.isEmpty,
+                             detail: "zero/tiny initial layouts remain finite; normal-size cards recover")
+    }
+}
+
 /// A rect-scoped pixel counter over a BGRA bitmap whose rows run top-down while the rects
 /// arrive in the pane's bottom-left origin space.
 struct PixelScan {
@@ -104,7 +136,7 @@ func selfCheckFrames() -> SummaryFrames {
         resident: 20 * gb, reclaimable: 18 * gb, free: 9 * gb, total: 48 * gb,
         active: 12 * gb, wired: 6 * gb, compressed: 2 * gb, swapUsed: gb / 2,
         pageSize: 16384, inactive: 10 * gb, purgeable: 4 * gb, speculative: 4 * gb,
-        cached: 10 * gb
+        cached: 10 * gb, pressureLevel: 1
     )
     let disk = DiskSample(
         readBytesPerSecond: 12.4 * 1024 * 1024, writeBytesPerSecond: 3.1 * 1024 * 1024,
@@ -166,7 +198,12 @@ func selfCheckFrames() -> SummaryFrames {
             ProviderHealth(id: .energy, state: notBuilt),
             ProviderHealth(id: .thermal, state: notBuilt),
             ProviderHealth(id: .frequency, state: notBuilt),
-        ]
+        ],
+        capturedAt: now,
+        memoryObservations: (0..<600).map {
+            .init(observedAt: now.advanced(by: .milliseconds(($0 - 599) * 100)),
+                  value: memory, state: .live)
+        }
     )
 }
 
@@ -183,7 +220,8 @@ func selfCheckFramesPrivateLive(thermalPressure: ThermalPressure = .nominal) -> 
                         chipName: "Apple M4 Pro", coreCount: 20, idleStateName: "IDLE")
     let energy = EnergySample(
         watts: 8.4, cpuWatts: 4.0, gpuWatts: 3.0, aneWatts: 1.4,
-        contributingChannels: ["CPU Energy", "GPU", "ANE"], aneUtilization: 0.18, aneSource: "power/8W"
+        contributingChannels: ["CPU Energy", "GPU", "ANE"],
+        aneRawEnergyDelta: 1400, aneEnergyUnit: "mJ", sampleIntervalSeconds: 1
     )
     let thermalSensors = [
         ThermalSample.Sensor(name: "tdie1", celsius: 46), ThermalSample.Sensor(name: "tdie2", celsius: 42),
@@ -217,7 +255,9 @@ func selfCheckFramesPrivateLive(thermalPressure: ThermalPressure = .nominal) -> 
                                     cycleCount: nil, wholeSystemWatts: nil),
         thermalPressure: thermalPressure,
         generation: base.generation,
-        health: ProviderID.allCases.map { ProviderHealth(id: $0, state: .live) }
+        health: ProviderID.allCases.map { ProviderHealth(id: $0, state: .live) },
+        capturedAt: now, memoryObservations: base.memoryObservations,
+        thermalPressureSampledAt: now
     )
 }
 
@@ -241,6 +281,154 @@ func selfCheckFrames(cpuAndMemory state: MetricState) -> SummaryFrames {
         powerSource: base.powerSource, thermalPressure: base.thermalPressure,
         generation: base.generation,
         health: base.health.map { $0.id == .cpu || $0.id == .memory ? ProviderHealth(id: $0.id, state: state) : $0 }
+    )
+}
+
+// MARK: - M04's fixtures (gate 12's detail-tile arms, §5.12)
+
+/// What §5.12's readers would hold on three kinds of Mac, so the GPU memory and Cooling
+/// tiles are laid out with real words in them without a fan or a GPU to read.
+enum SelfCheckDetail: String, CaseIterable {
+    /// A two-fan desktop under load with a large model on the GPU, a Thunderbolt drive and
+    /// a 10 Gb link: the second reference machine's shape (§14.12).
+    case desktop
+    /// A Mac with no fans and no GPU memory limit reported: both tiles must say so.
+    case fanless
+    /// No detail reading yet: both tiles wait.
+    case waiting
+}
+
+func selfCheckDetailFrames(_ detail: SelfCheckDetail) -> HardwareDetailFrames {
+    let now = ContinuousClock().now
+    let gigabyte: UInt64 = 1_073_741_824
+    let gigabyteDouble: Double = 1_073_741_824
+    switch detail {
+    case .waiting:
+        return .none
+    case .fanless:
+        return HardwareDetailFrames(
+            fans: .init(previous: nil, current: nil, sampledAt: nil, interval: SampleRate.hz1,
+                        state: .unavailable(reason: "unsupported on this Mac")),
+            gpuMemory: .init(
+                previous: nil,
+                current: GPUMemorySample(inUseBytes: 3 * gigabyte, allocatedBytes: nil,
+                                         limitBytes: nil, limitOverrideMegabytes: nil, fractionOfLimit: nil),
+                sampledAt: now, interval: SampleRate.hz1, state: .live),
+            gpuMemoryHistory: (0..<60).map { (index: Int) -> Double in Double(2 + index % 2) * gigabyteDouble }
+        )
+    case .desktop:
+        let fans = FanSample(fans: [
+            FanSample.Fan(index: 0, rpm: 2210, minimumRPM: 1000, maximumRPM: 3700, fractionOfRange: 0.448),
+            FanSample.Fan(index: 1, rpm: 2264, minimumRPM: 1000, maximumRPM: 3700, fractionOfRange: 0.468),
+        ], rejected: [])
+        let internalDrive = StorageDevice(bsdName: "disk0", productName: "APPLE SSD AP1024Z",
+                                          interconnect: "Apple Fabric", location: "Internal",
+                                          bytesRead: 0, bytesWritten: 0)
+        let externalDrive = StorageDevice(bsdName: "disk4", productName: "Thunderbolt NVMe Enclosure",
+                                          interconnect: "Thunderbolt", location: "External",
+                                          bytesRead: 0, bytesWritten: 0)
+        return HardwareDetailFrames(
+            fans: .init(previous: nil, current: fans, sampledAt: now, interval: SampleRate.hz1, state: .live),
+            gpuMemory: .init(
+                previous: nil,
+                current: GPUMemorySample(inUseBytes: 38 * gigabyte, allocatedBytes: 40 * gigabyte,
+                                         limitBytes: 48 * gigabyte, limitOverrideMegabytes: nil,
+                                         fractionOfLimit: 38.0 / 48.0),
+                sampledAt: now, interval: SampleRate.hz1, state: .live),
+            fanHistory: (0..<60).map { (index: Int) -> Double in 1000.0 + 21.0 * Double(index) },
+            gpuMemoryHistory: (0..<60).map { (index: Int) -> Double in gigabyteDouble * (8.0 + 0.5 * Double(index)) },
+            storageDevices: [
+                StorageDeviceRate(device: externalDrive, readBytesPerSecond: 1.9e9, writeBytesPerSecond: 0),
+                StorageDeviceRate(device: internalDrive, readBytesPerSecond: 4.0e6, writeBytesPerSecond: 2.1e8),
+            ],
+            networkInterfaces: [
+                NetworkInterfaceRate(name: "en0", displayName: "Ethernet", kind: "Ethernet",
+                                     linkBitsPerSecond: 10_000_000_000,
+                                     bytesInPerSecond: 9.4e8, bytesOutPerSecond: 1.2e7),
+                NetworkInterfaceRate(name: "en1", displayName: "Wi-Fi", kind: "IEEE80211",
+                                     linkBitsPerSecond: 2_882_000_000,
+                                     bytesInPerSecond: 0, bytesOutPerSecond: 0),
+            ]
+        )
+    }
+}
+
+// MARK: - M04's fixtures (gate 12's core-topology arms, §5.1.4)
+
+/// The machines gate 12 lays the per-core marks out for. The app can only run on one of
+/// them, so the other shapes are described here and rendered offscreen.
+enum SelfCheckMachine: String, CaseIterable {
+    /// The first reference machine as every release before M04 read it: 10 P, then 4 E.
+    case classic
+    /// The same machine with its efficiency cores at the low kernel indices, which is the
+    /// case an index compared against a count gets wrong.
+    case efficiencyFirst
+    /// The second reference machine as its reference describes it: twelve performance
+    /// cores at indices 0 to 11 in two clusters, six super cores at 12 to 17, and no
+    /// efficiency tier.
+    case studio
+    /// Three tiers in four clusters, so nothing in a view can be counting to two.
+    case fourClusters
+
+    var topology: HardwareTopology {
+        typealias Level = HardwareTopology.Level
+        func nodes(_ groups: [(type: String, cluster: Int, cores: ClosedRange<Int>)]) -> [HardwareTopology.DeviceTreeCPU] {
+            var result: [HardwareTopology.DeviceTreeCPU] = []
+            for group in groups {
+                for core in group.cores {
+                    result.append(HardwareTopology.DeviceTreeCPU(logicalCPU: core, clusterType: group.type,
+                                                                clusterID: group.cluster))
+                }
+            }
+            return result
+        }
+        switch self {
+        case .classic:
+            return HardwareTopology.legacy(logicalCores: 14, performanceCores: 10)
+        case .efficiencyFirst:
+            return HardwareTopology.make(
+                logicalCores: 14,
+                levels: [Level(name: "Performance", logicalCores: 10, coresPerCluster: 5),
+                         Level(name: "Efficiency", logicalCores: 4, coresPerCluster: 4)],
+                deviceTree: nodes([("E", 0, 0...3), ("P", 1, 4...8), ("P", 2, 9...13)])
+            )
+        case .studio:
+            return HardwareTopology.make(
+                logicalCores: 18,
+                levels: [Level(name: "Super", logicalCores: 6, coresPerCluster: 6),
+                         Level(name: "Performance", logicalCores: 12, coresPerCluster: 6)],
+                deviceTree: nodes([("E", 0, 0...5), ("E", 1, 6...11), ("P", 2, 12...17)])
+            )
+        case .fourClusters:
+            return HardwareTopology.make(
+                logicalCores: 16,
+                levels: [Level(name: "Super", logicalCores: 2, coresPerCluster: 2),
+                         Level(name: "Performance", logicalCores: 8, coresPerCluster: 4),
+                         Level(name: "Efficiency", logicalCores: 6, coresPerCluster: 6)],
+                // A device tree, so the map is read and not assumed: an assumed map on a
+                // chip with several tiers is drawn with no captions at all (§5.1.4).
+                deviceTree: nodes([("P", 0, 0...1), ("M", 1, 2...5), ("M", 2, 6...9), ("E", 3, 10...15)])
+            )
+        }
+    }
+}
+
+/// `selfCheckFramesPrivateLive()` as `machine` would have produced it: its core count, its
+/// `hw.perflevel0` count in `performanceCores`, and its topology.
+func selfCheckFrames(machine: SelfCheckMachine) -> SummaryFrames {
+    let base = selfCheckFramesPrivateLive()
+    let topology = machine.topology
+    let count = topology.logicalCores
+    let levelZero = topology.tiers.first?.logicalCores ?? count
+    let cpu = CPUSample(
+        perCore: (0..<count).map { Double($0 % 5) / 5 }, total: 0.42, user: 0.30,
+        system: 0.12, idle: 0.58, nice: 0, logicalCount: count, performanceCores: levelZero,
+        efficiencyCores: count - levelZero
+    )
+    return base.replacing(
+        cpu: .init(previous: cpu, current: cpu, sampledAt: base.cpu.sampledAt,
+                   interval: SampleRate.hz10, state: .live),
+        topology: topology
     )
 }
 
@@ -313,8 +501,7 @@ private func selfCheckFramesPower(eClusterPaired: Bool) -> SummaryFrames {
     // `watts` stays the three-channel sum (D-07); the pane's headline is the four-channel 5.2.
     let energy = EnergySample(
         watts: 4.0, cpuWatts: 3.1, gpuWatts: 0.9, aneWatts: 0.0,
-        contributingChannels: ["CPU Energy", "GPU", "ANE", "DRAM"], aneUtilization: 0.0,
-        aneSource: "power/8W", dramWatts: 1.2
+        contributingChannels: ["CPU Energy", "GPU", "ANE", "DRAM"], dramWatts: 1.2
     )
     func ramp(_ watts: Double) -> [Double] { (0..<60).map { watts * (0.9 + 0.2 * Double($0) / 59) } }
 

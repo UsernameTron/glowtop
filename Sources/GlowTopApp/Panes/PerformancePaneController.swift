@@ -5,8 +5,8 @@ import GlowTopCore
 ///
 /// Mirrors `SummaryPaneController` — the same 100 ms loop, the same one-hop
 /// `summaryFrames()`, the same `isVisible` gate on layer writes — and differs in four
-/// deliberate ways: the view is installed directly (the pane fills, it does not scroll —
-/// §14.10, D-04); the projection is `PerformanceModel.project`; it writes nothing SwiftUI
+/// deliberate ways: the view fills the viewport and scrolls below its legible minimum;
+/// the projection is `PerformanceModel.project`; it writes nothing SwiftUI
 /// observes (§4.7's status bar stays Summary's, like every other non-Summary pane); and
 /// ⇧⌘F is ignored because this pane has no FPS overlay.
 ///
@@ -42,13 +42,76 @@ final class PerformancePaneController: NSViewController, PaneController {
     func paneDidBecomeVisible() { isVisible = true }
     func paneDidResignVisible() { isVisible = false }
 
-    /// No `NSScrollView`: §14.10 says the pane fills the detail area and does not scroll, so
-    /// the host's four edge constraints size the view directly.
+    /// Preserve readable chart/header bands at short window heights.
     override func loadView() {
         let paneView = PerformancePaneView(frame: .zero)
-        paneView.translatesAutoresizingMaskIntoConstraints = true
         self.paneView = paneView
-        view = paneView
+        view = Self.makeScrollView(hosting: paneView)
+    }
+
+    static func makeScrollView(hosting paneView: PerformancePaneView) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.drawsBackground = false
+        let clipView = PerformanceTopPinnedClipView()
+        clipView.drawsBackground = false
+        scrollView.contentView = clipView
+        paneView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.documentView = paneView
+        let minimum = paneView.heightAnchor.constraint(
+            greaterThanOrEqualToConstant: paneView.minimumDocumentHeight(forWidth: 1172)
+        )
+        paneView.minimumDocumentHeightConstraint = minimum
+        let fill = paneView.heightAnchor.constraint(equalTo: clipView.heightAnchor)
+        fill.priority = .defaultLow
+        NSLayoutConstraint.activate([
+            paneView.leadingAnchor.constraint(equalTo: clipView.leadingAnchor),
+            paneView.trailingAnchor.constraint(equalTo: clipView.trailingAnchor),
+            paneView.topAnchor.constraint(equalTo: clipView.topAnchor),
+            paneView.heightAnchor.constraint(greaterThanOrEqualTo: clipView.heightAnchor),
+            minimum, fill
+        ])
+        return scrollView
+    }
+
+    static func scrollingSelfCheck() -> [PaneAssertion] {
+        let pane = PerformancePaneView(frame: .zero)
+        pane.apply(PerformanceModel.project(selfCheckFrames()), sampledAt: nil, interval: SampleRate.hz10)
+        let scroll = makeScrollView(hosting: pane)
+        var minimumsHold = true
+        var fillsTallViewport = true
+        var topPinned = true
+        for size in [CGSize(width: 840, height: 540), CGSize(width: 1172, height: 778),
+                     CGSize(width: 1660, height: 980), CGSize(width: 840, height: 540)] {
+            scroll.frame = CGRect(origin: .zero, size: size)
+            scroll.layoutSubtreeIfNeeded()
+            scroll.tile()
+            pane.needsLayout = true
+            scroll.layoutSubtreeIfNeeded()
+            let minimum = pane.minimumDocumentHeight(forWidth: pane.bounds.width)
+            let viewport = scroll.contentView.bounds.height
+            minimumsHold = minimumsHold && pane.bounds.height >= minimum - 1
+                && pane.cardFrames()[1].height >= PerformancePaneView.minimumCPUHeight
+                && pane.cardFrames()[2].height >= PerformancePaneView.minimumMemoryHeight
+            if viewport >= minimum {
+                fillsTallViewport = fillsTallViewport && abs(pane.bounds.height - viewport) < 1
+            }
+            // A new viewport initially reveals the top, even though the document draws
+            // in bottom-left coordinates. Reset the viewport before measuring each resize.
+            pane.scrollToVisible(CGRect(x: 0, y: pane.bounds.maxY - 1, width: 1, height: 1))
+            let inScroll = pane.convert(pane.bounds, to: scroll)
+            let gapAbove = scroll.isFlipped ? inScroll.minY : scroll.bounds.height - inScroll.maxY
+            topPinned = topPinned && abs(gapAbove) < 1
+        }
+        return [
+            PaneAssertion(name: "perf-scroll-preserves-chart-minimums", pass: minimumsHold,
+                          detail: "short/default/wide and resize back preserve 180pt CPU and 240pt memory"),
+            PaneAssertion(name: "perf-scroll-fills-tall-viewport", pass: fillsTallViewport,
+                          detail: "extra viewport height is shared by the two charts"),
+            PaneAssertion(name: "perf-scroll-top-pinned", pass: topPinned,
+                          detail: "core grid remains the top of the scrolling document")
+        ]
     }
 
     override func viewDidLoad() {
@@ -106,4 +169,8 @@ final class PerformancePaneController: NSViewController, PaneController {
     deinit {
         task?.cancel()
     }
+}
+
+private final class PerformanceTopPinnedClipView: NSClipView {
+    override var isFlipped: Bool { true }
 }

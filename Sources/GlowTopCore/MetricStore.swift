@@ -78,16 +78,40 @@ public struct SummaryFrames: Sendable {
     /// becoming 100 s of history while the window is covered.
     public let samplingDivisor: Int
 
+    /// Timestamped interpretation history. Invalid observations are explicit gaps.
+    public let capturedAt: ContinuousClock.Instant
+    public let cpuObservations: [TimestampedObservation<Double>]
+    public let gpuObservations: [TimestampedObservation<Double>]
+    public let diskObservations: [TimestampedObservation<Double>]
+    public let memoryObservations: [TimestampedObservation<MemorySample>]
+    public let diskSampleObservations: [TimestampedObservation<DiskSample>]
+    public let networkObservations: [TimestampedObservation<NetworkSample>]
+    public let energyObservations: [TimestampedObservation<EnergySample>]
+    public let thermalPressureSampledAt: ContinuousClock.Instant?
+
+    public var thermalPressureState: MetricState {
+        guard thermalPressure != .unknown else { return .unavailable(reason: "unrecognized thermal state") }
+        guard let thermalPressureSampledAt else { return .warming }
+        return thermalPressureSampledAt.duration(to: capturedAt) > SampleInterval.staleInterval(SampleRate.hz1 * max(1, samplingDivisor))
+            ? .stalled : .live
+    }
+
     /// §14.1's per-cluster histories, one entry per cluster, in `FrequencySample.clusters`'
     /// order. Empty until the frequency provider produces a live sample with clusters.
     public let clusterHistory: [ClusterHistory]
-    /// §6.4: 60 s at 1 s, watts, per §5.6.3 channel. Oldest first. A channel absent from a
-    /// sample appends 0; the projection omits its band and prints §4.9's unknown rather
-    /// than drawing a zero (phase-11 Phase 0's discretion table).
+    /// Per-channel power, oldest first. Non-finite entries are gaps, never measured zeros.
     public let cpuWattsHistory: [Double]
     public let gpuWattsHistory: [Double]
     public let aneWattsHistory: [Double]
     public let dramWattsHistory: [Double]
+
+    /// §5.1.4: the machine these frames were sampled on. `nil` for frames built by hand
+    /// (fixtures, recordings), which are then read as every sample was before M04.
+    public let topology: HardwareTopology?
+
+    /// §5.12: fans, GPU memory, and the per-device and per-interface rates. Frames built by
+    /// hand carry `.none`, whose two tiles read as waiting.
+    public let detail: HardwareDetailFrames
 
     /// The five phase-11 parameters are the only defaulted ones on this initializer: of its
     /// six construction sites, five (gate 12's fixtures and `SummaryModelTests`) have nothing
@@ -106,8 +130,30 @@ public struct SummaryFrames: Sendable {
         generation: UInt64, health: [ProviderHealth], samplingDivisor: Int = 1,
         clusterHistory: [ClusterHistory] = [], cpuWattsHistory: [Double] = [],
         gpuWattsHistory: [Double] = [], aneWattsHistory: [Double] = [],
-        dramWattsHistory: [Double] = []
+        dramWattsHistory: [Double] = [],
+        capturedAt: ContinuousClock.Instant = ContinuousClock().now,
+        cpuObservations: [TimestampedObservation<Double>] = [],
+        gpuObservations: [TimestampedObservation<Double>] = [],
+        diskObservations: [TimestampedObservation<Double>] = [],
+        memoryObservations: [TimestampedObservation<MemorySample>] = [],
+        energyObservations: [TimestampedObservation<EnergySample>] = [],
+        thermalPressureSampledAt: ContinuousClock.Instant? = nil,
+        diskSampleObservations: [TimestampedObservation<DiskSample>] = [],
+        networkObservations: [TimestampedObservation<NetworkSample>] = [],
+        topology: HardwareTopology? = nil,
+        detail: HardwareDetailFrames = .none
     ) {
+        self.topology = topology
+        self.detail = detail
+        self.capturedAt = capturedAt
+        self.cpuObservations = cpuObservations
+        self.gpuObservations = gpuObservations
+        self.diskObservations = diskObservations
+        self.memoryObservations = memoryObservations
+        self.diskSampleObservations = diskSampleObservations
+        self.networkObservations = networkObservations
+        self.energyObservations = energyObservations
+        self.thermalPressureSampledAt = thermalPressureSampledAt
         self.samplingDivisor = samplingDivisor
         self.clusterHistory = clusterHistory
         self.cpuWattsHistory = cpuWattsHistory
@@ -136,6 +182,56 @@ public struct SummaryFrames: Sendable {
         self.thermalPressure = thermalPressure
         self.generation = generation
         self.health = health
+    }
+}
+
+extension SummaryFrames {
+    /// These frames as another machine would have produced them: a different CPU sample and
+    /// the topology that describes it, every other field unchanged. For fixtures (gate 12's
+    /// arms and the unit tests), so that describing a second machine does not mean copying
+    /// thirty-six fields by hand and dropping one.
+    public func replacing(cpu: MetricStore.Frame<CPUSample>, topology: HardwareTopology?) -> SummaryFrames {
+        SummaryFrames(
+            cpu: cpu, memory: memory, disk: disk, network: network, processes: processes,
+            gpu: gpu, energy: energy, thermal: thermal, frequency: frequency,
+            cpuTotal: cpuTotal, cpuSystem: cpuSystem, memoryHistory: memoryHistory,
+            diskHistory: diskHistory, networkHistory: networkHistory, gpuHistory: gpuHistory,
+            energyHistory: energyHistory, temperatureHistory: temperatureHistory,
+            temperatureNames: temperatureNames, powerSource: powerSource,
+            thermalPressure: thermalPressure, generation: generation, health: health,
+            samplingDivisor: samplingDivisor, clusterHistory: clusterHistory,
+            cpuWattsHistory: cpuWattsHistory, gpuWattsHistory: gpuWattsHistory,
+            aneWattsHistory: aneWattsHistory, dramWattsHistory: dramWattsHistory,
+            capturedAt: capturedAt, cpuObservations: cpuObservations,
+            gpuObservations: gpuObservations, diskObservations: diskObservations,
+            memoryObservations: memoryObservations, energyObservations: energyObservations,
+            thermalPressureSampledAt: thermalPressureSampledAt,
+            diskSampleObservations: diskSampleObservations,
+            networkObservations: networkObservations, topology: topology, detail: detail
+        )
+    }
+
+    /// These frames with §5.12's detail readings replaced, every other field unchanged.
+    /// For fixtures, like `replacing(cpu:topology:)`.
+    public func replacing(detail: HardwareDetailFrames) -> SummaryFrames {
+        SummaryFrames(
+            cpu: cpu, memory: memory, disk: disk, network: network, processes: processes,
+            gpu: gpu, energy: energy, thermal: thermal, frequency: frequency,
+            cpuTotal: cpuTotal, cpuSystem: cpuSystem, memoryHistory: memoryHistory,
+            diskHistory: diskHistory, networkHistory: networkHistory, gpuHistory: gpuHistory,
+            energyHistory: energyHistory, temperatureHistory: temperatureHistory,
+            temperatureNames: temperatureNames, powerSource: powerSource,
+            thermalPressure: thermalPressure, generation: generation, health: health,
+            samplingDivisor: samplingDivisor, clusterHistory: clusterHistory,
+            cpuWattsHistory: cpuWattsHistory, gpuWattsHistory: gpuWattsHistory,
+            aneWattsHistory: aneWattsHistory, dramWattsHistory: dramWattsHistory,
+            capturedAt: capturedAt, cpuObservations: cpuObservations,
+            gpuObservations: gpuObservations, diskObservations: diskObservations,
+            memoryObservations: memoryObservations, energyObservations: energyObservations,
+            thermalPressureSampledAt: thermalPressureSampledAt,
+            diskSampleObservations: diskSampleObservations,
+            networkObservations: networkObservations, topology: topology, detail: detail
+        )
     }
 }
 
@@ -227,10 +323,12 @@ public actor MetricStore {
 
         /// `.stalled` is computed here and never written by a loop — a dead loop cannot
         /// mark itself dead. SPEC.md §4.8.
-        func frame() -> Frame<Payload> {
+        func frame(effectiveInterval: Duration? = nil,
+                   now: ContinuousClock.Instant = ContinuousClock().now) -> Frame<Payload> {
+            let interval = effectiveInterval ?? self.interval
             var state = self.state
             if state == .live, let sampledAt,
-               sampledAt.duration(to: ContinuousClock().now) > .seconds(2) {
+               sampledAt.duration(to: now) > SampleInterval.staleInterval(interval) {
                 state = .stalled
             }
             return Frame(
@@ -294,12 +392,34 @@ public actor MetricStore {
     public private(set) var powerSource: PowerSourceInfo?
     public private(set) var thermalPressure: ThermalPressure = ThermalPressure.current()
 
+    /// §5.12's sidecars. Slots, so each has the same liveness states a provider has, but
+    /// neither is counted by `health()`.
+    private var fans = Slot<FanSample>(SampleRate.hz1)
+    private var gpuMemory = Slot<GPUMemorySample>(SampleRate.hz1)
+    /// 60 s at 1 s: the fastest fan's rpm, and the bytes the GPU holds.
+    public private(set) var fanHistory = RingBuffer<Double>(capacity: 60)
+    public private(set) var gpuMemoryHistory = RingBuffer<Double>(capacity: 60)
+    public private(set) var storageDevices: [StorageDeviceRate] = []
+    public private(set) var networkInterfaces: [NetworkInterfaceRate] = []
+    private var detailIngestedAt: ContinuousClock.Instant?
+
     /// Monotonic counter for the 10 Hz pass, shown in the status bar. SPEC.md §4.7: if this
     /// stops advancing, that loop is dead, and smoothly interpolating meters would not
     /// reveal it. It tracks the 100 ms pass only — with several loops running, a live 1 Hz
     /// loop must not make a dead 10 Hz one look healthy. Per-provider liveness is
     /// `Frame.state == .stalled`.
     public private(set) var generation: UInt64 = 0
+
+    private var cpuObservations = RingBuffer<TimestampedObservation<Double>>(capacity: 600)
+    private var gpuObservations = RingBuffer<TimestampedObservation<Double>>(capacity: 120)
+    private var diskObservations = RingBuffer<TimestampedObservation<Double>>(capacity: 240)
+    private var memoryObservations = RingBuffer<TimestampedObservation<MemorySample>>(capacity: 600)
+    private var diskSampleObservations = RingBuffer<TimestampedObservation<DiskSample>>(capacity: 240)
+    private var networkObservations = RingBuffer<TimestampedObservation<NetworkSample>>(capacity: 240)
+    private var energyObservations = RingBuffer<TimestampedObservation<EnergySample>>(capacity: 60)
+    private var frequencyHistoryAt: ContinuousClock.Instant?
+    private var thermalHistoryAt: ContinuousClock.Instant?
+    private var thermalPressureSampledAt: ContinuousClock.Instant?
 
     private var loops: [Task<Void, Never>] = []
 
@@ -399,6 +519,7 @@ public actor MetricStore {
                 guard let self, !Task.isCancelled else { return }
                 tick &+= 1
                 guard await self.samples(tick: tick) else { continue }
+                cpu.samplingDivisor = await self.samplingDivisor
                 let cpuSnapshot = cpu.sample()
                 let memorySnapshot = memory.sample()
                 await self.ingest(cpu: cpuSnapshot, memory: memorySnapshot)
@@ -418,6 +539,9 @@ public actor MetricStore {
                 guard let self, !Task.isCancelled else { return }
                 tick &+= 1
                 guard await self.samples(tick: tick) else { continue }
+                let divisor = await self.samplingDivisor
+                disk.samplingDivisor = divisor
+                network.samplingDivisor = divisor
                 let diskSnapshot = disk.sample()
                 let networkSnapshot = network.sample()
                 await self.ingest(disk: diskSnapshot, network: networkSnapshot)
@@ -439,6 +563,9 @@ public actor MetricStore {
                 guard let self, !Task.isCancelled else { return }
                 tick &+= 1
                 guard await self.samples(tick: tick) else { continue }
+                let divisor = await self.samplingDivisor
+                gpu.samplingDivisor = divisor
+                frequency.samplingDivisor = divisor
                 let gpuSnapshot = gpu.sample()
                 let frequencySnapshot = frequency.sample()
                 await self.ingest(gpu: gpuSnapshot, frequency: frequencySnapshot)
@@ -460,6 +587,7 @@ public actor MetricStore {
             var energy = EnergyProvider()
             var thermal = ThermalProvider()
             var connectionsProvider = ConnectionsProvider()
+            var detailSampler = HardwareDetailSampler()
             var deadline = ContinuousClock().now
             var tick: UInt64 = 0
             while !Task.isCancelled {
@@ -470,11 +598,16 @@ public actor MetricStore {
                 // §3.3's per-pane sampling rule, at its one wiring site. `sample()` gates
                 // the extra `proc_pid_rusage` call on this flag (2.1).
                 processes.detail = await self.activePane == .processes
+                let divisor = await self.samplingDivisor
+                processes.samplingDivisor = divisor
+                energy.samplingDivisor = divisor
+                detailSampler.samplingDivisor = divisor
                 let processSnapshot = processes.sample()
                 let energySnapshot = energy.sample()
                 let thermalSnapshot = thermal.sample()
                 let powerSource = PowerSource.current()
                 let pressure = ThermalPressure.current()
+                let pressureSampledAt = ContinuousClock().now
                 // D-10/D-11: sampled only while Connections is visible, and at 1 Hz (this
                 // loop's own tick) -- CONN-05's warm-median reading landed in the ≤ 25 ms
                 // band, so the pane's cadence is every tick, not every second one.
@@ -482,8 +615,13 @@ public actor MetricStore {
                     (await self.activePane == .connections) ? connectionsProvider.sample() : nil
                 await self.ingest(
                     processes: processSnapshot, energy: energySnapshot, thermal: thermalSnapshot,
-                    powerSource: powerSource, pressure: pressure, connections: connectionsSnapshot
+                    powerSource: powerSource, pressure: pressure, pressureSampledAt: pressureSampledAt,
+                    connections: connectionsSnapshot
                 )
+                // §5.12: registry and SMC reads, off the actor for the same reason as the
+                // sidecars above.
+                let detail = detailSampler.sample()
+                await self.ingest(detail: detail)
             }
         }
     }
@@ -503,33 +641,86 @@ public actor MetricStore {
     }
 
     /// The only actor-isolated work in the sample path: store results and append history.
-    private func ingest(cpu cpuSnapshot: Snapshot<CPUSample>, memory memorySnapshot: Snapshot<MemorySample>) {
+    func ingest(cpu cpuSnapshot: Snapshot<CPUSample>, memory memorySnapshot: Snapshot<MemorySample>,
+                attemptedAt now: ContinuousClock.Instant = ContinuousClock().now) {
         cpu.store(cpuSnapshot)
         memory.store(memorySnapshot)
 
-        if case .value(let sample, _) = cpuSnapshot {
-            cpuTotalHistory.append(sample.total)
-            cpuSystemHistory.append(sample.system)
+        let cpuObservation = TimestampedObservation(cpuSnapshot, attemptedAt: now).map { $0.total }
+        let cpuGap = Self.hasUnobservedGap(after: cpuObservations.newest?.observedAt,
+                                         before: cpuObservation.observedAt, interval: cpu.interval * samplingDivisor)
+        let newCPU = Self.appendObservation(cpuObservation, to: &cpuObservations,
+                                            interval: cpu.interval * samplingDivisor)
+        let newMemory = Self.appendObservation(TimestampedObservation(memorySnapshot, attemptedAt: now),
+                                               to: &memoryObservations, interval: memory.interval * samplingDivisor)
+        if newCPU {
+            if cpuGap { cpuTotalHistory.append(.nan); cpuSystemHistory.append(.nan) }
+            cpuTotalHistory.append(cpuSnapshot.payload?.total ?? .nan)
+            cpuSystemHistory.append(cpuSnapshot.payload?.system ?? .nan)
         }
-        if case .value(let sample, _) = memorySnapshot {
+        if newMemory, case .value(let sample, _) = memorySnapshot {
             memoryHistory.append(sample)
         }
 
         generation &+= 1
     }
 
-    private func ingest(disk diskSnapshot: Snapshot<DiskSample>, network networkSnapshot: Snapshot<NetworkSample>) {
+    func ingest(disk diskSnapshot: Snapshot<DiskSample>, network networkSnapshot: Snapshot<NetworkSample>,
+                attemptedAt now: ContinuousClock.Instant = ContinuousClock().now) {
         disk.store(diskSnapshot)
-        if case .value(let sample, _) = diskSnapshot { diskHistory.append(sample) }
+        let observation = TimestampedObservation(diskSnapshot, attemptedAt: now)
+        Self.appendObservation(observation.map { $0.busyPercent / 100 }, to: &diskObservations,
+                               interval: disk.interval * samplingDivisor)
+        if Self.appendObservation(observation, to: &diskSampleObservations,
+                                  interval: disk.interval * samplingDivisor),
+           case .value(let sample, _) = diskSnapshot {
+            diskHistory.append(sample)
+        }
         network.store(networkSnapshot)
-        if case .value(let sample, _) = networkSnapshot { networkHistory.append(sample) }
+        if Self.appendObservation(TimestampedObservation(networkSnapshot, attemptedAt: now),
+                                  to: &networkObservations, interval: network.interval * samplingDivisor),
+           case .value(let sample, _) = networkSnapshot { networkHistory.append(sample) }
     }
 
-    private func ingest(gpu gpuSnapshot: Snapshot<GPUSample>, frequency frequencySnapshot: Snapshot<FrequencySample>) {
+    func ingest(gpu gpuSnapshot: Snapshot<GPUSample>, frequency frequencySnapshot: Snapshot<FrequencySample>,
+                attemptedAt now: ContinuousClock.Instant = ContinuousClock().now) {
         gpu.store(gpuSnapshot)
-        if case .value(let sample, _) = gpuSnapshot { gpuHistory.append(sample.utilization) }
+        let observation = TimestampedObservation(gpuSnapshot, attemptedAt: now).map { $0.utilization }
+        let gap = Self.hasUnobservedGap(after: gpuObservations.newest?.observedAt,
+                                       before: observation.observedAt, interval: gpu.interval * samplingDivisor)
+        if Self.appendObservation(observation, to: &gpuObservations, interval: gpu.interval * samplingDivisor) {
+            if gap { gpuHistory.append(.nan) }
+            gpuHistory.append(observation.value ?? .nan)
+        }
         frequency.store(frequencySnapshot)
-        if case .value(let sample, _) = frequencySnapshot { ingestClusters(sample) }
+        let frequencyObservation = TimestampedObservation(frequencySnapshot, attemptedAt: now)
+        if frequencyHistoryAt == nil || frequencyObservation.observedAt > frequencyHistoryAt! {
+            if Self.hasUnobservedGap(after: frequencyHistoryAt, before: frequencyObservation.observedAt,
+                                     interval: frequency.interval * samplingDivisor) { ingestClusterGap() }
+            frequencyHistoryAt = frequencyObservation.observedAt
+            if let sample = frequencyObservation.value { ingestClusters(sample) }
+            else { ingestClusterGap() }
+        }
+    }
+
+    /// §5.12. One history entry per pass, and one gap entry first when the previous pass was
+    /// more than an interval ago, so a covered window or a pause shows as a break in the line
+    /// and never as a straight segment across time nobody sampled.
+    func ingest(detail: HardwareDetail, attemptedAt now: ContinuousClock.Instant = ContinuousClock().now) {
+        fans.store(detail.fans)
+        gpuMemory.store(detail.gpuMemory)
+        if Self.hasUnobservedGap(after: detailIngestedAt, before: now,
+                                 interval: SampleRate.hz1 * samplingDivisor) {
+            fanHistory.append(.nan)
+            gpuMemoryHistory.append(.nan)
+        }
+        detailIngestedAt = now
+        fanHistory.append(detail.fans.payload?.maxRPM ?? .nan)
+        gpuMemoryHistory.append(detail.gpuMemory.payload.map { Double($0.inUseBytes) } ?? .nan)
+        // A pass with no baseline keeps the last list: one empty second would blank a
+        // Details popover someone is reading.
+        if let storage = detail.storage { storageDevices = storage }
+        if let interfaces = detail.interfaces { networkInterfaces = interfaces }
     }
 
     /// §6.4's identity rule for clusters, `temperatureIdentity`'s twin: keep the current
@@ -553,34 +744,59 @@ public actor MetricStore {
         for (index, name) in clusterNames.enumerated() {
             guard let cluster = sample.clusters.first(where: { $0.name == name }) else { continue }
             clusterResidencyHistory[index].append(cluster.states.map(\.residencyFraction))
-            clusterMegahertzHistory[index].append(cluster.averageMegahertz ?? 0)
+            clusterMegahertzHistory[index].append(cluster.averageMegahertz ?? .nan)
         }
     }
 
-    private func ingest(
+    private func ingestClusterGap() {
+        for index in clusterResidencyHistory.indices {
+            let stateCount = clusterResidencyHistory[index].newest?.count ?? 0
+            clusterResidencyHistory[index].append(Array(repeating: .nan, count: stateCount))
+            clusterMegahertzHistory[index].append(.nan)
+        }
+    }
+
+    func ingest(
         processes snapshot: Snapshot<ProcessSample>, energy energySnapshot: Snapshot<EnergySample>,
         thermal thermalSnapshot: Snapshot<ThermalSample>, powerSource: PowerSourceInfo?,
-        pressure: ThermalPressure, connections connectionsSnapshot: Snapshot<ConnectionsSample>? = nil
+        pressure: ThermalPressure, pressureSampledAt: ContinuousClock.Instant,
+        connections connectionsSnapshot: Snapshot<ConnectionsSample>? = nil,
+        attemptedAt now: ContinuousClock.Instant = ContinuousClock().now
     ) {
         processes.store(snapshot)
         if let connectionsSnapshot { connections.store(connectionsSnapshot) }
 
         energy.store(energySnapshot)
-        if case .value(let sample, _) = energySnapshot {
-            energyHistory.append(sample.watts)
-            // Phase-11's discretion table: `?? 0` in the buffer; the projection omits the band
-            // and prints §4.9's `—` when the *current* sample's channel is nil.
-            cpuWattsHistory.append(sample.cpuWatts ?? 0)
-            gpuWattsHistory.append(sample.gpuWatts ?? 0)
-            aneWattsHistory.append(sample.aneWatts ?? 0)
-            dramWattsHistory.append(sample.dramWatts ?? 0)
+        let observation = TimestampedObservation(energySnapshot, attemptedAt: now)
+        let energyGap = Self.hasUnobservedGap(after: energyObservations.newest?.observedAt,
+                                             before: observation.observedAt, interval: energy.interval * samplingDivisor)
+        if Self.appendObservation(observation, to: &energyObservations, interval: energy.interval * samplingDivisor) {
+            if energyGap {
+                energyHistory.append(.nan); cpuWattsHistory.append(.nan); gpuWattsHistory.append(.nan)
+                aneWattsHistory.append(.nan); dramWattsHistory.append(.nan)
+            }
+            let sample = observation.value
+            // Non-finite values encode plot gaps; they are never a measured zero.
+            energyHistory.append(sample?.watts ?? .nan)
+            cpuWattsHistory.append(sample?.cpuWatts ?? .nan)
+            gpuWattsHistory.append(sample?.gpuWatts ?? .nan)
+            aneWattsHistory.append(sample?.aneWatts ?? .nan)
+            dramWattsHistory.append(sample?.dramWatts ?? .nan)
         }
 
         thermal.store(thermalSnapshot)
-        if case .value(let sample, _) = thermalSnapshot { ingestTemperature(sample) }
+        let thermalObservation = TimestampedObservation(thermalSnapshot, attemptedAt: now)
+        if thermalHistoryAt == nil || thermalObservation.observedAt > thermalHistoryAt! {
+            if Self.hasUnobservedGap(after: thermalHistoryAt, before: thermalObservation.observedAt,
+                                     interval: thermal.interval * samplingDivisor) { ingestTemperatureGap() }
+            thermalHistoryAt = thermalObservation.observedAt
+            if let sample = thermalObservation.value { ingestTemperature(sample) }
+            else { ingestTemperatureGap() }
+        }
 
         self.powerSource = powerSource
         self.thermalPressure = pressure
+        self.thermalPressureSampledAt = pressureSampledAt
     }
 
     /// §6.4's temperature-buffer identity rule: fix `names` from the first live sample's top
@@ -606,22 +822,26 @@ public actor MetricStore {
         }
     }
 
-    public func cpuFrame() -> Frame<CPUSample> { cpu.frame() }
-    public func memoryFrame() -> Frame<MemorySample> { memory.frame() }
-    public func diskFrame() -> Frame<DiskSample> { disk.frame() }
-    public func networkFrame() -> Frame<NetworkSample> { network.frame() }
-    public func processFrame() -> Frame<ProcessSample> { processes.frame() }
-    public func connectionsFrame() -> Frame<ConnectionsSample> { connections.frame() }
+    private func ingestTemperatureGap() {
+        for index in temperatureHistory.indices { temperatureHistory[index].append(.nan) }
+    }
+
+    public func cpuFrame() -> Frame<CPUSample> { cpu.frame(effectiveInterval: cpu.interval * samplingDivisor) }
+    public func memoryFrame() -> Frame<MemorySample> { memory.frame(effectiveInterval: memory.interval * samplingDivisor) }
+    public func diskFrame() -> Frame<DiskSample> { disk.frame(effectiveInterval: disk.interval * samplingDivisor) }
+    public func networkFrame() -> Frame<NetworkSample> { network.frame(effectiveInterval: network.interval * samplingDivisor) }
+    public func processFrame() -> Frame<ProcessSample> { processes.frame(effectiveInterval: processes.interval * samplingDivisor) }
+    public func connectionsFrame() -> Frame<ConnectionsSample> { connections.frame(effectiveInterval: connections.interval * samplingDivisor) }
 
     public func snapshotGeneration() -> UInt64 { generation }
 
     /// Everything the Summary pane reads, in one actor entry. SPEC.md §6.3.
     public func summaryFrames() -> SummaryFrames {
         SummaryFrames(
-            cpu: cpu.frame(), memory: memory.frame(), disk: disk.frame(),
-            network: network.frame(), processes: processes.frame(),
-            gpu: gpu.frame(), energy: energy.frame(), thermal: thermal.frame(),
-            frequency: frequency.frame(),
+            cpu: cpu.frame(effectiveInterval: cpu.interval * samplingDivisor), memory: memory.frame(effectiveInterval: memory.interval * samplingDivisor), disk: disk.frame(effectiveInterval: disk.interval * samplingDivisor),
+            network: network.frame(effectiveInterval: network.interval * samplingDivisor), processes: processes.frame(effectiveInterval: processes.interval * samplingDivisor),
+            gpu: gpu.frame(effectiveInterval: gpu.interval * samplingDivisor), energy: energy.frame(effectiveInterval: energy.interval * samplingDivisor), thermal: thermal.frame(effectiveInterval: thermal.interval * samplingDivisor),
+            frequency: frequency.frame(effectiveInterval: frequency.interval * samplingDivisor),
             cpuTotal: cpuTotalHistory.elements,
             cpuSystem: cpuSystemHistory.elements,
             memoryHistory: memoryHistory.elements,
@@ -640,7 +860,22 @@ public actor MetricStore {
             cpuWattsHistory: cpuWattsHistory.elements,
             gpuWattsHistory: gpuWattsHistory.elements,
             aneWattsHistory: aneWattsHistory.elements,
-            dramWattsHistory: dramWattsHistory.elements
+            dramWattsHistory: dramWattsHistory.elements,
+            cpuObservations: cpuObservations.elements,
+            gpuObservations: gpuObservations.elements,
+            diskObservations: diskObservations.elements,
+            memoryObservations: memoryObservations.elements,
+            energyObservations: energyObservations.elements,
+            thermalPressureSampledAt: thermalPressureSampledAt,
+            diskSampleObservations: diskSampleObservations.elements,
+            networkObservations: networkObservations.elements,
+            topology: HardwareTopology.current,
+            detail: HardwareDetailFrames(
+                fans: fans.frame(effectiveInterval: fans.interval * samplingDivisor),
+                gpuMemory: gpuMemory.frame(effectiveInterval: gpuMemory.interval * samplingDivisor),
+                fanHistory: fanHistory.elements, gpuMemoryHistory: gpuMemoryHistory.elements,
+                storageDevices: storageDevices, networkInterfaces: networkInterfaces
+            )
         )
     }
 
@@ -651,21 +886,46 @@ public actor MetricStore {
     /// the providers that exist reports a healthy machine while four tiles read `—`, which is
     /// the pane looking healthier than it is.
     public func health() -> [ProviderHealth] {
-        // §5.6.4's ANE rides `EnergySample` -- one IOReport subscription, two tiles -- so
-        // `.npu` mirrors the energy slot's state rather than carrying a second copy of one
-        // number that could disagree with its own source.
+        // ANE availability is independent of the CPU/GPU energy channels' availability.
         [
-            ProviderHealth(id: .cpu, state: cpu.frame().state),
-            ProviderHealth(id: .memory, state: memory.frame().state),
-            ProviderHealth(id: .disk, state: disk.frame().state),
-            ProviderHealth(id: .network, state: network.frame().state),
-            ProviderHealth(id: .process, state: processes.frame().state),
-            ProviderHealth(id: .gpu, state: gpu.frame().state),
-            ProviderHealth(id: .npu, state: energy.frame().state),
-            ProviderHealth(id: .energy, state: energy.frame().state),
-            ProviderHealth(id: .thermal, state: thermal.frame().state),
-            ProviderHealth(id: .frequency, state: frequency.frame().state),
+            ProviderHealth(id: .cpu, state: cpu.frame(effectiveInterval: cpu.interval * samplingDivisor).state),
+            ProviderHealth(id: .memory, state: memory.frame(effectiveInterval: memory.interval * samplingDivisor).state),
+            ProviderHealth(id: .disk, state: disk.frame(effectiveInterval: disk.interval * samplingDivisor).state),
+            ProviderHealth(id: .network, state: network.frame(effectiveInterval: network.interval * samplingDivisor).state),
+            ProviderHealth(id: .process, state: processes.frame(effectiveInterval: processes.interval * samplingDivisor).state),
+            ProviderHealth(id: .gpu, state: gpu.frame(effectiveInterval: gpu.interval * samplingDivisor).state),
+            ProviderHealth(id: .npu, state: neuralEngineState()),
+            ProviderHealth(id: .energy, state: energy.frame(effectiveInterval: energy.interval * samplingDivisor).state),
+            ProviderHealth(id: .thermal, state: thermal.frame(effectiveInterval: thermal.interval * samplingDivisor).state),
+            ProviderHealth(id: .frequency, state: frequency.frame(effectiveInterval: frequency.interval * samplingDivisor).state),
         ]
+    }
+
+    private func neuralEngineState() -> MetricState {
+        let frame = energy.frame(effectiveInterval: energy.interval * samplingDivisor)
+        guard let sample = frame.current else { return frame.state }
+        return sample.aneState(parent: frame.state)
+    }
+
+    /// A reused sample must not extend a history or make an old measurement look new.
+    @discardableResult
+    static func appendObservation<T: Sendable>(_ observation: TimestampedObservation<T>,
+                                     to history: inout RingBuffer<TimestampedObservation<T>>,
+                                     interval: Duration? = nil) -> Bool {
+        if let newest = history.newest, observation.observedAt <= newest.observedAt { return false }
+        if let interval, let newest = history.newest,
+           hasUnobservedGap(after: newest.observedAt, before: observation.observedAt, interval: interval) {
+            history.append(.init(observedAt: newest.observedAt.advanced(by: SampleInterval.staleInterval(interval)),
+                                 value: nil, state: .stalled))
+        }
+        history.append(observation)
+        return true
+    }
+
+    static func hasUnobservedGap(after previous: ContinuousClock.Instant?,
+                                before current: ContinuousClock.Instant, interval: Duration) -> Bool {
+        guard let previous else { return false }
+        return previous.duration(to: current) > SampleInterval.staleInterval(interval)
     }
 
     /// §5.0.5's vocabulary, and gate 12's sentinel: `SummaryPaneView.selfCheckFrames()` builds

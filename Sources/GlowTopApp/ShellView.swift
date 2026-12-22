@@ -30,6 +30,7 @@ struct ShellView: View {
         // the bit itself (the gate-9 geometry line reads titlebarTransparent=true).
         .toolbarBackground(.hidden, for: .windowToolbar)
         .background(theme.color("background"))
+        .task { await state.monitorStatus(store: store) }
     }
 
     // MARK: - §3.2 sidebar
@@ -83,12 +84,43 @@ struct ShellView: View {
 
     private var detail: some View {
         VStack(spacing: 0) {
+            if state.displayMode == .simple {
+                assessmentBanner
+            }
             PaneHostRepresentable(store: store, state: state)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             statusBar
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(theme.color("background"))
+    }
+
+    private var assessmentBanner: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: state.statusPhraseToken == "critical" ? "exclamationmark.circle" : "info.circle")
+                .foregroundStyle(theme.color(state.statusPhraseToken))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(state.statusHeadline)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(theme.color(state.statusPhraseToken))
+                if !state.statusNextStep.isEmpty {
+                    Text(state.statusNextStep)
+                        .font(.system(size: 12))
+                        .foregroundStyle(theme.color("textSecondary"))
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.color("cardBackground"))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(theme.color("cardBorder")).frame(height: 1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Mac status")
+        .accessibilityValue([state.statusHeadline, state.statusNextStep].filter { !$0.isEmpty }.joined(separator: ". "))
     }
 
     private var statusBar: some View {
